@@ -388,26 +388,45 @@ def _memory_repo():
     return open_repo(settings.email if settings else "")
 
 
-def _sync_memory() -> None:
-    """Share a local memory change with the other devices now (they also sync when they connect)."""
-    from rigsby_client.memory_sync import announce
+def _sync_memory(report: bool = False) -> None:
+    """Share this laptop's memory with your other devices now. The server passes history only between
+    devices online at the same moment, so say plainly when there was nobody to sync with."""
+    from rigsby_client import daemon
 
     settings = load_settings()
     if settings is None:
+        print("Saved on this laptop only: it isn't set up with the server yet (rigsby setup).")
         return
     try:
         link = ServerLink(settings)
         link.sync_on_connect = False
         link.connect()
-    except ServerUnavailable:
-        print("Saved on this laptop; it syncs with your other devices when this laptop next connects.")
+    except ServerUnavailable as e:
+        print(f"Saved on this laptop; not synced now ({e}).")
         return
     try:
-        result = announce(link)
-        if result and result.get("conflicts"):
-            print("Your devices changed the same notes differently: rigsby memory resolve")
+        result = link.request("sync.announce", {}, timeout=180.0)
+    except Exception as e:  # noqa: BLE001 - an error from the server, or the connection dropped
+        print(f"Not synced: {e}")
+        return
     finally:
         link.close()
+    result = result or {}
+    if result.get("conflicts"):
+        print("Your devices changed the same notes differently: rigsby memory resolve")
+    others = int(result.get("devices", 0)) - 1
+    if "devices" not in result:
+        if report:
+            print("Sync requested (this server doesn't report how many devices took part; update it).")
+    elif others < 1:
+        print("No other device was online, so there was nothing to sync with. Devices sync only while both "
+              "are connected: keep Rigsby running on the other laptop (rigsby start) or on the phone.")
+        if daemon.running() is None:
+            print("Rigsby isn't running in the background here either: rigsby start")
+    elif report:
+        moved = int(result.get("transfers", 0))
+        print(f"Synced with {others} other device{'s' if others != 1 else ''}"
+              f"{f' ({moved} update' + ('s' if moved != 1 else '') + ')' if moved else ', nothing new'}.")
 
 
 def cmd_memory(args: argparse.Namespace) -> int:
@@ -437,8 +456,9 @@ def cmd_memory(args: argparse.Namespace) -> int:
             case "log":
                 print(repo._out("log", "--graph", "--date=short", "--format=%h %ad %an: %s", "-n", "30") or "No history yet.")
             case "sync":
-                _sync_memory()
-                print("In conflict: rigsby memory resolve" if repo.pending_conflict() else "Memory is in sync.")
+                _sync_memory(report=True)
+                if repo.pending_conflict():
+                    print("In conflict: rigsby memory resolve")
             case "resolve":
                 return _resolve_memory(repo)
             case _:
