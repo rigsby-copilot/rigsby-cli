@@ -47,6 +47,8 @@ export interface LiveRun {
 
 export interface LiveState {
   live: boolean;
+  /** Bumped whenever a Claude Code job changes on any laptop. */
+  jobs_version?: number;
   phase?: Phase;
   panel?: Panel | null;
   run?: LiveRun | null;
@@ -96,6 +98,34 @@ export interface MemoryConflict {
   merged: string;
 }
 
+/** A Claude Code job, held and run by one of your laptops (rigsby_core/models/job.py). */
+export interface Job {
+  id: string;
+  prompt: string;
+  folder: string;
+  run_at: number;
+  created_at: number;
+  created_by: string;
+  status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
+  laptop: string;
+  laptop_name: string;
+  started_at: number;
+  finished_at: number;
+  progress: string;
+  result: string;
+  error: string;
+  cost_usd: number;
+  turns: number;
+}
+
+export interface JobLaptop {
+  key_id: string;
+  name: string;
+  available: boolean;
+  reason: string;
+  active: number;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -117,6 +147,8 @@ export const api = {
   memoryConflict: () => request<MemoryConflict>("GET", "/api/memory/conflict"),
   /** Saved as a merge commit with both devices' histories as parents. */
   resolveMemory: (text: string) => request<Memory>("POST", "/api/memory/resolve", { text }),
+  jobs: () => request<{ jobs: Job[]; laptops: JobLaptop[] }>("GET", "/api/jobs"),
+  cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`, {}),
   start: (objective: string) => request<{ ok: true }>("POST", "/api/run", { objective }),
   answer: (text: string) => request<{ ok: true }>("POST", "/api/answer", { text }),
   stop: () => request<{ ok: true }>("POST", "/api/stop", {}),

@@ -71,7 +71,7 @@ group. It reports progress (the last tool call or line of text, at most once a s
 cost and turns as `job.changed` events. Cancel or stop sends SIGTERM to the group. A job still
 `running` at load is marked `interrupted`. Jobs time out after 4 hours. `attach(link)` sets this up
 for `rigsby start` (both the voice listener and the headless process). Short commands take no jobs.
-`jobs_cli.py` holds `rigsby job` / `rigsby jobs`: `parse_when` reads `18:30`, `9:15 pm`, `in 2h`,
+The portal shows every laptop's jobs. `GET /api/jobs` and `POST /api/jobs/<id>/cancel` go through the server, which gathers them live. The live state's `jobs_version` is bumped when a job changes here or on another laptop (`attach(link, on_any_change=hub.jobs_changed)`), so the Jobs tab (`web/src/JobsView.tsx`) reloads; it also polls every 15 s. `jobs_cli.py` holds `rigsby job` / `rigsby jobs`: `parse_when` reads `18:30`, `9:15 pm`, `in 2h`,
 `45m` and `2026-11-29 09:00`, and a relative `--dir` is made absolute on this laptop.
 
 ## Memory (`memory_repo.py`, `memory_sync.py`)

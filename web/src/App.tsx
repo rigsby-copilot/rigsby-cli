@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { LiveState } from "./api";
 import { HistoryView } from "./HistoryView";
+import { JobsView } from "./JobsView";
 import { useLiveState, usePresence, useRoute } from "./hooks";
 import { MemoryView } from "./MemoryView";
 import { NowView } from "./NowView";
@@ -8,6 +9,7 @@ import { NowView } from "./NowView";
 const TABS = [
   { id: "now", label: "Now" },
   { id: "history", label: "History" },
+  { id: "jobs", label: "Jobs" },
   { id: "memory", label: "Memory" },
 ];
 
@@ -50,6 +52,7 @@ export function App() {
         {tab === "history" && (
           <HistoryView selected={route[1] ?? null} onSelect={(id) => go(`history/${id}`)} refreshKey={refreshKey} />
         )}
+        {tab === "jobs" && <JobsView reloadKey={String(state?.jobs_version ?? 0)} />}
         {tab === "memory" && <MemoryView />}
       </main>
       {state?.live && (

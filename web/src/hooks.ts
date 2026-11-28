@@ -36,7 +36,7 @@ export function usePresence(enabled: boolean): void {
   }, [enabled]);
 }
 
-/** The route in the URL hash: #/now, #/history/<id>, #/memory. */
+/** The route in the URL hash: #/now, #/history/<id>, #/jobs, #/memory. */
 export function useRoute(): [string[], (path: string) => void] {
   const parse = () => window.location.hash.replace(/^#\/?/, "").split("/").filter(Boolean);
   const [route, setRoute] = useState(parse);

@@ -12,6 +12,8 @@ and anything that changes state must come from the portal's own origin with a JS
     GET  /api/memory           {"text", "path", "conflict"}   (this laptop's memory repo)
     PUT  /api/memory           {"text", "base"?}: 409 if the memory no longer matches base
     GET  /api/memory/conflict  {"ours", "theirs", "base", "merged"} when a sync needs the user
+    GET  /api/jobs             {"jobs", "laptops"}: Claude Code jobs on all your laptops online (from the server)
+    POST /api/jobs/<id>/cancel cancel one (on whichever laptop holds it)
     POST /api/memory/resolve   {"text"}: commit the resolution as a merge of both histories
     POST /api/presence         {"focused"}: the portal tab is focused (hides the overlay)
     POST /api/buttons/<id>     press a button on the current panel
@@ -41,6 +43,7 @@ DEFAULT_PORT = 8766
 STATIC_DIR = Path(__file__).parent / "static"
 # Run ids and screenshot names as the server's run logs use them (server/rigsby_server/history.py).
 RUN_ID = re.compile(r"^\d{8}-\d{6}$")
+JOB_ID = re.compile(r"^[0-9a-f]{3,32}$")
 SHOT = re.compile(r"^step_\d{2,}\.png$")
 MAX_BODY = 256 * 1024
 MAX_RUNS = 300
@@ -106,6 +109,13 @@ class RemoteBackend:
         self.repo_factory().resolve(text)
         self._synced()
         return self.memory()
+
+    def jobs(self) -> dict[str, Any]:
+        """Claude Code jobs on every laptop of the profile that is online; the server gathers them live."""
+        return self.link.request("jobs.list", {}, timeout=60)
+
+    def cancel_job(self, job_id: str) -> dict[str, Any]:
+        return self.link.request("jobs.cancel", {"id": job_id}, timeout=60)
 
 
 class PortalServer:
@@ -224,6 +234,8 @@ def _make_handler(server: PortalServer):
                 case ["memory", "conflict"]:
                     conflict = server.backend.memory_conflict()
                     return self._json(conflict) if conflict else self._error(404, "no memory conflict")
+                case ["jobs"]:
+                    return self._json(server.backend.jobs())
             return self._error(404, "not found")
 
         do_HEAD = do_GET
@@ -264,6 +276,9 @@ def _make_handler(server: PortalServer):
                 if not isinstance(text, str):
                     return self._error(400, "text must be a string")
                 return self._json(server.backend.resolve_memory(text))
+            if method == "POST" and len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" \
+                    and JOB_ID.match(parts[2]):
+                return self._json(server.backend.cancel_job(parts[2]))
             if method != "POST" or parts[:1] != ["api"]:
                 return self._error(404, "not found")
             hub = server.hub

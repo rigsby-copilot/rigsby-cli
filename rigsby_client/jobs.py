@@ -78,10 +78,10 @@ def resolve_folder(folder: str) -> Path:
 class LaptopJobs:
     """This laptop's jobs: kept, scheduled and run one at a time."""
 
-    def __init__(self, *, access: Callable[[], tuple[bool, str]] = check_access,
+    def __init__(self, *, access: Callable[[], tuple[bool, str]] | None = None,
                  binary: Callable[[], str | None] = claude_binary, directory: Path | None = None):
         self.directory = directory or jobs_dir()
-        self._access = access
+        self._access = access or (lambda: check_access())  # looked up at call time (tests replace it)
         self._binary = binary
         self._access_cache: tuple[float, bool, str] | None = None
         self._lock = threading.RLock()
@@ -381,13 +381,18 @@ def _progress(event: dict[str, Any]) -> str:
     return ""
 
 
-def attach(link) -> LaptopJobs:
-    """The background process (`rigsby start`): take and run jobs over `link`, saying so in its output."""
+def attach(link, on_any_change: Callable[[], None] | None = None) -> LaptopJobs:
+    """The background process (`rigsby start`): take and run jobs over `link`, saying so in its output.
+    `on_any_change` is told about a change to any job, here or on another laptop (the portal reloads)."""
     jobs = LaptopJobs()
     link.take_jobs(jobs)
     report = jobs.on_change
+    if on_any_change is not None:
+        link.on_job_changed = lambda _job: on_any_change()
 
     def on_change(job: Job) -> None:
+        if on_any_change is not None:
+            on_any_change()
         if job.status == RUNNING and not job.progress:
             print(f"· Job {job.id} started: {_short(job.prompt)}", flush=True)
         elif job.status in FINISHED:
