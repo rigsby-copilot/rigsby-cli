@@ -144,3 +144,21 @@ def test_bad_requests_are_refused(claude):
     for bad in ({"prompt": "  "}, {"prompt": "x" * 20_001}, {"prompt": "ok", "folder": "/no/such/folder"}):
         with pytest.raises(RemoteError):
             jobs.h_add(bad)
+
+
+def test_times_are_read_the_way_people_write_them():
+    from datetime import datetime
+
+    from rigsby_client.jobs_cli import folder_arg, parse_when
+
+    now = datetime(2026, 11, 28, 20, 0)
+    assert parse_when("in 2h", now) == datetime(2026, 11, 28, 22, 0).timestamp()
+    assert parse_when("45m", now) == datetime(2026, 11, 28, 20, 45).timestamp()
+    assert parse_when("21:30", now) == datetime(2026, 11, 28, 21, 30).timestamp()
+    assert parse_when("9:00", now) == datetime(2026, 11, 29, 9, 0).timestamp()      # already past: tomorrow
+    assert parse_when("9:15 pm", now) == datetime(2026, 11, 28, 21, 15).timestamp()
+    assert parse_when("2026-12-01 09:00", now) == datetime(2026, 12, 1, 9, 0).timestamp()
+    with pytest.raises(ValueError):
+        parse_when("whenever", now)
+    assert folder_arg("~/code") == "~/code" and folder_arg(None) == ""
+    assert folder_arg("proj").startswith("/")
