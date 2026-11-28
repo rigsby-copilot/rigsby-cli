@@ -80,7 +80,7 @@ class Listener:
         self.link.on_state = on_state
         from rigsby_client import jobs
 
-        self.jobs = jobs.attach(self.link)
+        self.jobs = jobs.attach(self.link, on_any_change=self.hub.jobs_changed)
         self.link.keep_connected()
         # Show progress immediately even when output is piped or redirected to a log file.
         if hasattr(sys.stdout, "reconfigure"):

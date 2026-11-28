@@ -381,13 +381,18 @@ def _progress(event: dict[str, Any]) -> str:
     return ""
 
 
-def attach(link) -> LaptopJobs:
-    """The background process (`rigsby start`): take and run jobs over `link`, saying so in its output."""
+def attach(link, on_any_change: Callable[[], None] | None = None) -> LaptopJobs:
+    """The background process (`rigsby start`): take and run jobs over `link`, saying so in its output.
+    `on_any_change` is told about a change to any job, here or on another laptop (the portal reloads)."""
     jobs = LaptopJobs()
     link.take_jobs(jobs)
     report = jobs.on_change
+    if on_any_change is not None:
+        link.on_job_changed = lambda _job: on_any_change()
 
     def on_change(job: Job) -> None:
+        if on_any_change is not None:
+            on_any_change()
         if job.status == RUNNING and not job.progress:
             print(f"· Job {job.id} started: {_short(job.prompt)}", flush=True)
         elif job.status in FINISHED:

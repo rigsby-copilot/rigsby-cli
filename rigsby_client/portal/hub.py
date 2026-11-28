@@ -40,6 +40,7 @@ class Hub:
             "run": None,  # the current or last run, see run_started
             "waiting": None,  # {"kind": "question"|"approval", "text": ...} while blocked on the user
             "portal_focused": False,
+            "jobs_version": 0,  # bumped whenever a Claude Code job changes on any laptop: the Jobs page reloads
         }
         self._buttons: dict[str, Callable[[], None]] = {}
         self._ids = itertools.count(1)
@@ -63,6 +64,11 @@ class Hub:
     def _changed(self) -> None:  # caller holds the lock
         self._version += 1
         self._cond.notify_all()
+
+    def jobs_changed(self) -> None:
+        with self._cond:
+            self._state["jobs_version"] += 1
+            self._changed()
 
     # Phase, panel and run -------------------------------------------------------
 

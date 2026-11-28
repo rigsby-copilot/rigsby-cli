@@ -285,3 +285,24 @@ def test_memory_conflict_is_shown_and_resolved_in_the_portal(server):
     assert call(server, "POST", "/api/memory/resolve", {"text": "- a and b\n"}, origin="https://evil.example")[0] == 403
     status, body = call(server, "POST", "/api/memory/resolve", {"text": "- a and b\n"})
     assert status == 200 and server.backend.text == "- a and b\n" and server.backend.conflict is None
+
+
+def test_a_job_change_anywhere_tells_the_portal_to_reload_jobs():
+    from rigsby_client import jobs as jobs_module
+    from rigsby_core.models.job import Job
+
+    hub = Hub()
+    version, state = hub.snapshot()
+
+    class Link:
+        on_job_changed = None
+
+        def take_jobs(self, jobs):
+            jobs.on_change = lambda job: None
+
+    link = Link()
+    laptop_jobs = jobs_module.attach(link, on_any_change=hub.jobs_changed)
+    link.on_job_changed({"id": "abc"})            # a job changed on another laptop
+    laptop_jobs.on_change(Job.new("here"))         # and one on this laptop
+    assert hub.snapshot()[1]["jobs_version"] == state["jobs_version"] + 2
+    laptop_jobs.stop()
