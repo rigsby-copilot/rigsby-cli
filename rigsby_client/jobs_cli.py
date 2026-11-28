@@ -2,39 +2,14 @@
 
 from __future__ import annotations
 
-import re
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from rigsby_core.models.job import FINISHED, QUEUED, RUNNING, summary
+from rigsby_core.models.job import FINISHED, QUEUED, RUNNING, parse_when, summary  # noqa: F401 (parse_when re-exported)
 
 WAIT_POLL = 3.0
-
-
-def parse_when(text: str, now: datetime | None = None) -> float:
-    """'18:30' (today, or tomorrow if past), 'in 2h' / 'in 45m' / 'in 1d', or '2026-11-29 09:00' -> epoch seconds."""
-    now = now or datetime.now()
-    text = text.strip().lower()
-    if m := re.fullmatch(r"(?:in\s+)?(\d+)\s*(m|min|mins|minutes?|h|hrs?|hours?|d|days?)", text):
-        amount, unit = int(m.group(1)), m.group(2)[0]
-        delta = {"m": timedelta(minutes=amount), "h": timedelta(hours=amount), "d": timedelta(days=amount)}[unit]
-        return (now + delta).timestamp()
-    if m := re.fullmatch(r"(\d{1,2}):(\d{2})\s*(am|pm)?", text):
-        hour, minute = int(m.group(1)), int(m.group(2))
-        if m.group(3) == "pm" and hour < 12:
-            hour += 12
-        elif m.group(3) == "am" and hour == 12:
-            hour = 0
-        at = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        return (at if at > now else at + timedelta(days=1)).timestamp()
-    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, fmt).timestamp()
-        except ValueError:
-            continue
-    raise ValueError(f"Can't read the time {text!r}: try 18:30, 'in 2h' or '2026-11-29 09:00'")
 
 
 def folder_arg(folder: str | None) -> str:

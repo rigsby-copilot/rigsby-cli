@@ -158,7 +158,18 @@ def test_times_are_read_the_way_people_write_them():
     assert parse_when("9:00", now) == datetime(2026, 11, 29, 9, 0).timestamp()      # already past: tomorrow
     assert parse_when("9:15 pm", now) == datetime(2026, 11, 28, 21, 15).timestamp()
     assert parse_when("2026-12-01 09:00", now) == datetime(2026, 12, 1, 9, 0).timestamp()
+    assert parse_when("tomorrow 9:00", now) == datetime(2026, 11, 29, 9, 0).timestamp()
+    assert parse_when("tomorrow at 7 pm", now) == datetime(2026, 11, 29, 19, 0).timestamp()
+    assert parse_when("now", now) == 0.0
     with pytest.raises(ValueError):
         parse_when("whenever", now)
     assert folder_arg("~/code") == "~/code" and folder_arg(None) == ""
     assert folder_arg("proj").startswith("/")
+
+
+def test_a_spoken_time_is_read_by_the_laptop(claude, tmp_path):
+    jobs = LaptopJobs()
+    job = jobs.h_add({"prompt": "later", "folder": str(tmp_path), "when": "in 2h"})
+    assert 7000 < job["run_at"] - time.time() <= 7200
+    with pytest.raises(RemoteError):
+        jobs.h_add({"prompt": "x", "folder": str(tmp_path), "when": "whenever"})
