@@ -1,0 +1,401 @@
+"""Claude Code jobs on this laptop (rigsby_core/models/job.py).
+
+A laptop takes jobs only if it has Claude Code: `claude` is installed and `claude auth status` says it
+is signed in. No access, no jobs. The server asks when a job is created and stores nothing; this
+laptop keeps its jobs in config_dir()/jobs/jobs.json (0600), with each run's output in <id>.log, and
+reports every change back to the server, which passes it on to your other devices.
+
+Jobs run one at a time, while Rigsby runs here (`rigsby start`), as
+
+    claude -p <prompt> --output-format stream-json --verbose --permission-mode acceptEdits
+
+in the job's folder. acceptEdits lets Claude edit files there; anything else that needs approval
+(most shell commands) is denied, because nobody is watching. RIGSBY_JOBS_PERMISSION_MODE changes it.
+
+    server -> laptop   jobs.access                          -> {available, reason, active}
+                       job.add {prompt, folder?, run_at?, created_by?}  -> job
+                       jobs.list                            -> [job]
+                       job.cancel {id}                      -> job
+    laptop -> server   event job.changed {job}              (the server passes it on)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+from rigsby_core import config
+from rigsby_core.channel import RemoteError
+from rigsby_core.models.job import (ACTIVE, CANCELLED, DONE, FAILED, FINISHED, INTERRUPTED, MAX_PROGRESS, MAX_PROMPT,
+                                    MAX_RESULT, QUEUED, RUNNING, Job, tail)
+
+MAX_FINISHED = 100
+ACCESS_TTL = 300.0          # re-check Claude Code access at most this often
+JOB_TIMEOUT = 4 * 3600.0    # a job that runs longer is stopped
+DEFAULT_MODE = "acceptEdits"
+
+
+def jobs_dir() -> Path:
+    return config.config_dir() / "jobs"
+
+
+def claude_binary() -> str | None:
+    return os.environ.get("RIGSBY_CLAUDE_BIN") or shutil.which("claude")
+
+
+def check_access() -> tuple[bool, str]:
+    """(has Claude Code, why not). Only the yes/no and the reason leave this laptop, never the account."""
+    binary = claude_binary()
+    if not binary:
+        return False, "Claude Code is not installed on this laptop"
+    try:
+        out = subprocess.run([binary, "auth", "status"], capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"Claude Code did not answer: {e}"
+    try:
+        status = json.loads(out.stdout)
+    except ValueError:
+        status = {}
+    if not status.get("loggedIn"):
+        return False, "Claude Code is not signed in on this laptop (run: claude auth login)"
+    return True, ""
+
+
+def resolve_folder(folder: str) -> Path:
+    path = Path(os.path.expanduser(folder or "~")).resolve()
+    if not path.is_dir():
+        raise RemoteError("invalid", f"There is no folder {folder} on this laptop")
+    return path
+
+
+class LaptopJobs:
+    """This laptop's jobs: kept, scheduled and run one at a time."""
+
+    def __init__(self, *, access: Callable[[], tuple[bool, str]] = check_access,
+                 binary: Callable[[], str | None] = claude_binary, directory: Path | None = None):
+        self.directory = directory or jobs_dir()
+        self._access = access
+        self._binary = binary
+        self._access_cache: tuple[float, bool, str] | None = None
+        self._lock = threading.RLock()
+        self._wake = threading.Condition(self._lock)
+        self._jobs: dict[str, Job] = {}
+        self._proc: subprocess.Popen | None = None
+        self._running_id: str | None = None
+        self._stop = threading.Event()
+        self.on_change: Callable[[Job], None] | None = None  # reports to the server
+        self._load()
+
+    # --- access ---------------------------------------------------------------------------------
+
+    def access(self, fresh: bool = False) -> tuple[bool, str]:
+        cached = self._access_cache
+        if not fresh and cached and time.monotonic() - cached[0] < ACCESS_TTL:
+            return cached[1], cached[2]
+        ok, reason = self._access()
+        self._access_cache = (time.monotonic(), ok, reason)
+        return ok, reason
+
+    # --- persistence ------------------------------------------------------------------------------
+
+    @property
+    def path(self) -> Path:
+        return self.directory / "jobs.json"
+
+    def log_path(self, job_id: str) -> Path:
+        return self.directory / f"{job_id}.log"
+
+    def _load(self) -> None:
+        try:
+            items = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            return
+        for item in items if isinstance(items, list) else []:
+            try:
+                job = Job.from_json(item)
+            except TypeError:
+                continue
+            if job.status == RUNNING:  # Rigsby stopped while it ran
+                job.status, job.finished_at = INTERRUPTED, time.time()
+                job.error = job.error or "Rigsby stopped on this laptop while the job was running"
+            self._jobs[job.id] = job
+
+    def _save(self) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        finished = sorted((j for j in self._jobs.values() if j.status in FINISHED), key=lambda j: j.finished_at)
+        for old in finished[: max(0, len(finished) - MAX_FINISHED)]:
+            del self._jobs[old.id]
+            self.log_path(old.id).unlink(missing_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump([j.to_json() for j in self._jobs.values()], f, indent=1)
+        os.replace(tmp, self.path)
+
+    def _changed(self, job: Job) -> None:
+        """Call with the lock held."""
+        if job.status in FINISHED and not job.finished_at:
+            job.finished_at = time.time()
+        self._save()
+        self._wake.notify_all()
+        snapshot = Job.from_json(job.to_json())
+        if self.on_change is not None:
+            threading.Thread(target=self._report, args=(snapshot,), daemon=True, name="rigsby-job-report").start()
+
+    def _report(self, job: Job) -> None:
+        try:
+            self.on_change(job)  # type: ignore[misc]
+        except Exception:  # noqa: BLE001 - offline: the other devices see it the next time they list jobs
+            pass
+
+    # --- the server's requests --------------------------------------------------------------------
+
+    def handlers(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
+        return {"jobs.access": self.h_access, "job.add": self.h_add, "jobs.list": self.h_list,
+                "job.cancel": self.h_cancel}
+
+    def h_access(self, p: dict[str, Any]) -> dict[str, Any]:
+        ok, reason = self.access()
+        with self._lock:
+            active = sum(1 for j in self._jobs.values() if j.active)
+        return {"available": ok, "reason": reason, "active": active}
+
+    def h_add(self, p: dict[str, Any]) -> dict[str, Any]:
+        prompt = str(p.get("prompt") or "").strip()
+        if not prompt:
+            raise RemoteError("invalid", "The job has no prompt")
+        if len(prompt) > MAX_PROMPT:
+            raise RemoteError("too_large", f"The prompt is {len(prompt):,} characters; a job takes up to {MAX_PROMPT:,}.")
+        ok, reason = self.access(fresh=True)
+        if not ok:
+            raise RemoteError("no_claude_code", reason)
+        folder = str(resolve_folder(str(p.get("folder") or "")))
+        job = Job.new(prompt, folder=folder, run_at=float(p.get("run_at") or 0),
+                      created_by=str(p.get("created_by") or ""))
+        with self._lock:
+            self._jobs[job.id] = job
+            self._changed(job)
+        return job.to_json()
+
+    def h_list(self, p: dict[str, Any]) -> list[dict[str, Any]]:
+        return [j.to_json() for j in self.list()]
+
+    def h_cancel(self, p: dict[str, Any]) -> dict[str, Any]:
+        job = self.cancel(str(p.get("id") or ""))
+        if job is None:
+            raise RemoteError("not_found", f"No job {p.get('id')!r} on this laptop")
+        return job.to_json()
+
+    # --- jobs -------------------------------------------------------------------------------------
+
+    def find(self, job_id: str) -> Job | None:
+        with self._lock:
+            if job_id in self._jobs:
+                return self._jobs[job_id]
+            matches = [j for k, j in self._jobs.items() if job_id and k.startswith(job_id)]
+            return matches[0] if len(matches) == 1 else None
+
+    def list(self) -> list[Job]:
+        """Active jobs first (soonest first), then finished ones (newest first)."""
+        with self._lock:
+            jobs = [Job.from_json(j.to_json()) for j in self._jobs.values()]
+        active = sorted((j for j in jobs if j.active), key=lambda j: (j.status != RUNNING, j.run_at, j.created_at))
+        done = sorted((j for j in jobs if not j.active), key=lambda j: j.finished_at, reverse=True)
+        return active + done
+
+    def cancel(self, job_id: str) -> Job | None:
+        with self._lock:
+            job = self.find(job_id)
+            if job is None:
+                return None
+            if job.status == QUEUED:
+                job.status = CANCELLED
+                self._changed(job)
+            elif job.status == RUNNING and self._running_id == job.id:
+                job.status = CANCELLED  # the runner sees this when the process ends
+                self._changed(job)
+                self._kill()
+            return Job.from_json(job.to_json())
+
+    # --- running ----------------------------------------------------------------------------------
+
+    def start(self) -> threading.Thread:
+        thread = threading.Thread(target=self._loop, name="rigsby-jobs", daemon=True)
+        thread.start()
+        return thread
+
+    def stop(self) -> None:
+        self._stop.set()
+        with self._lock:
+            running = self._jobs.get(self._running_id or "")
+            if running is not None and running.status == RUNNING:
+                running.status, running.error = INTERRUPTED, "Rigsby stopped on this laptop while the job was running"
+                self._changed(running)
+            self._wake.notify_all()
+            self._kill()
+
+    def _next(self) -> tuple[Job | None, float]:
+        """The job to run now, else how long to wait. Call with the lock held."""
+        queued = sorted((j for j in self._jobs.values() if j.status == QUEUED), key=lambda j: (j.run_at, j.created_at))
+        if not queued:
+            return None, 60.0
+        now = time.time()
+        if queued[0].run_at <= now:
+            return queued[0], 0.0
+        return None, min(60.0, queued[0].run_at - now)
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            with self._lock:
+                job, wait = self._next()
+                if job is None:
+                    self._wake.wait(wait)
+                    continue
+                job.status, job.started_at = RUNNING, time.time()
+                self._running_id = job.id
+                self._changed(job)
+            try:
+                self._run(job)
+            except Exception as e:  # noqa: BLE001 - one bad job must not stop the runner
+                with self._lock:
+                    if job.status == RUNNING:
+                        job.status, job.error = FAILED, f"{type(e).__name__}: {e}"
+                        self._changed(job)
+            finally:
+                with self._lock:
+                    self._running_id, self._proc = None, None
+
+    def command(self, job: Job) -> list[str]:
+        binary = self._binary()
+        if not binary:
+            raise FileNotFoundError("Claude Code is not installed on this laptop")
+        mode = os.environ.get("RIGSBY_JOBS_PERMISSION_MODE") or DEFAULT_MODE
+        return [binary, "-p", job.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", mode]
+
+    def _run(self, job: Job) -> None:
+        ok, reason = self.access(fresh=True)
+        if not ok:
+            with self._lock:
+                job.status, job.error = FAILED, reason
+                self._changed(job)
+            return
+        if not Path(job.folder).is_dir():
+            with self._lock:
+                job.status, job.error = FAILED, f"The folder {job.folder} is gone"
+                self._changed(job)
+            return
+        self.directory.mkdir(parents=True, exist_ok=True)
+        with open(self.log_path(job.id), "w") as log:
+            proc = subprocess.Popen(self.command(job), cwd=job.folder, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True)
+            with self._lock:
+                self._proc = proc
+            timer = threading.Timer(JOB_TIMEOUT, self._kill)
+            timer.daemon = True
+            timer.start()
+            final: dict[str, Any] = {}
+            last_report = 0.0
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    log.write(line)
+                    event = _parse(line)
+                    if event is None:
+                        continue
+                    if event.get("type") == "result":
+                        final = event
+                        continue
+                    progress = _progress(event)
+                    if progress and time.monotonic() - last_report > 1.0:
+                        last_report = time.monotonic()
+                        with self._lock:
+                            if job.status == RUNNING:
+                                job.progress = progress
+                                self._changed(job)
+                proc.wait()
+            finally:
+                timer.cancel()
+        with self._lock:
+            if job.status != RUNNING:  # cancelled meanwhile
+                return
+            job.cost_usd = float(final.get("total_cost_usd") or 0)
+            job.turns = int(final.get("num_turns") or 0)
+            text = str(final.get("result") or "")
+            if final and not final.get("is_error") and proc.returncode == 0:
+                job.status, job.result = DONE, tail(text, MAX_RESULT)
+            else:
+                job.status = FAILED
+                job.result = tail(text, MAX_RESULT)
+                job.error = (text if final.get("is_error") else "") or \
+                    (f"Stopped after {JOB_TIMEOUT / 3600:g} hours" if proc.returncode in (-9, -15) else "") or \
+                    f"Claude Code exited with {proc.returncode} ({final.get('subtype') or 'no result'})"
+                job.error = tail(job.error, MAX_PROGRESS)
+            self._changed(job)
+
+    def _kill(self) -> None:
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _parse(line: str) -> dict[str, Any] | None:
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+def _progress(event: dict[str, Any]) -> str:
+    """One short line about what Claude is doing, from a stream-json event."""
+    if event.get("type") != "assistant":
+        return ""
+    for block in reversed((event.get("message") or {}).get("content") or []):
+        if block.get("type") == "tool_use":
+            inputs = block.get("input") or {}
+            detail = inputs.get("command") or inputs.get("file_path") or inputs.get("pattern") or inputs.get("description") or ""
+            line = f"{block.get('name', 'tool')}: {detail}" if detail else str(block.get("name", "tool"))
+        elif block.get("type") == "text" and str(block.get("text", "")).strip():
+            line = str(block["text"]).strip().splitlines()[-1]
+        else:
+            continue
+        line = " ".join(line.split())
+        return line if len(line) <= MAX_PROGRESS else line[: MAX_PROGRESS - 1] + "…"
+    return ""
+
+
+def attach(link) -> LaptopJobs:
+    """The background process (`rigsby start`): take and run jobs over `link`, saying so in its output."""
+    jobs = LaptopJobs()
+    link.take_jobs(jobs)
+    report = jobs.on_change
+
+    def on_change(job: Job) -> None:
+        if job.status == RUNNING and not job.progress:
+            print(f"· Job {job.id} started: {_short(job.prompt)}", flush=True)
+        elif job.status in FINISHED:
+            print(f"· Job {job.id} {job.status}" + (f": {_short(job.error)}" if job.error else ""), flush=True)
+        if report is not None:
+            report(job)
+
+    jobs.on_change = on_change
+    jobs.start()
+    ok, reason = jobs.access()
+    print("· Claude Code jobs: " + ("this laptop takes them" if ok else f"not taken here ({reason})"), flush=True)
+    return jobs
+
+
+def _short(text: str, width: int = 60) -> str:
+    line = " ".join(text.split())
+    return line if len(line) <= width else line[: width - 1] + "…"

@@ -162,6 +162,8 @@ class ServerLink:
         # Shared clipboard: text another device sent is put on this clipboard, then this is called (from, text).
         self.on_clipboard: Callable[[str, str], None] | None = None
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
+        # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
+        self.jobs = None
 
     @classmethod
     def open(cls, settings: ServerSettings | None = None, sync: bool = True) -> "ServerLink":
@@ -193,7 +195,8 @@ class ServerLink:
         memory = MemoryHandlers(self.memory_repo_factory or (lambda: open_repo(self.settings.email)),
                                 on_conflict=self._memory_conflict)
         peer = Peer(ws, self.settings.key, challenge, sending="up", receiving="down",
-                    handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers()},
+                    handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers(),
+                              **(self.jobs.handlers() if self.jobs is not None else {})},
                     on_event=self._event, on_close=self._closed)
         with self._lock:
             self._peer = peer
@@ -280,6 +283,20 @@ class ServerLink:
             raise ServerUnavailable(f"Lost the connection to the Rigsby server: {e}") from e
         except TimeoutError as e:
             raise ServerUnavailable(f"The Rigsby server did not answer {method}: {e}") from e
+
+    def notify(self, name: str, params: dict[str, Any] | None = None) -> None:
+        peer = self._peer
+        if peer is None or peer.closed.is_set():
+            raise ServerUnavailable("Not connected to the Rigsby server")
+        try:
+            peer.notify(name, params)
+        except ChannelClosed as e:
+            raise ServerUnavailable(f"Lost the connection to the Rigsby server: {e}") from e
+
+    def take_jobs(self, jobs) -> None:
+        """Lets this laptop run Claude Code jobs (jobs.py) while this link lives; call before connecting."""
+        self.jobs = jobs
+        jobs.on_change = lambda job: self.notify("job.changed", {"job": job.to_json()})
 
     # --- from the server ------------------------------------------------------------------------------
 

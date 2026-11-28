@@ -78,6 +78,9 @@ class Listener:
                 self.heartbeat.update(connected=connected, message=message)
 
         self.link.on_state = on_state
+        from rigsby_client import jobs
+
+        self.jobs = jobs.attach(self.link)
         self.link.keep_connected()
         # Show progress immediately even when output is piped or redirected to a log file.
         if hasattr(sys.stdout, "reconfigure"):
@@ -161,6 +164,8 @@ class Listener:
         print("\nStopping Rigsby… (press Ctrl-C again to force)", flush=True)
         if self.ui is not None:
             self.ui.cancel_event.set()
+        if getattr(self, "jobs", None) is not None:
+            self.jobs.stop()  # a running job is ended; it shows as interrupted after the restart
         self.recorder.detach()  # closing the stream can block; exiting closes it anyway
         if self.overlay is not None:
             self.overlay.hide()
