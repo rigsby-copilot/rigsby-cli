@@ -189,9 +189,14 @@ class MemoryRepo:
     def commit_hand_edits(self) -> None:
         """memory.md edited by hand (outside Rigsby): commit it before syncing."""
         with self.lock:
-            if self.head() is not None and not self.pending_conflict():
-                if self._git("status", "--porcelain", "--", FILE).stdout.strip():
+            if self.pending_conflict():
+                return
+            if self.head() is None:
+                # Notes written into memory.md before Rigsby ever committed (the first edit by hand).
+                if self.read().strip():
                     self.commit(self.read(), "Edit memory by hand")
+            elif self._git("status", "--porcelain", "--", FILE).stdout.strip():
+                self.commit(self.read(), "Edit memory by hand")
 
     # --- syncing ---------------------------------------------------------------------------------
 
