@@ -78,10 +78,10 @@ def resolve_folder(folder: str) -> Path:
 class LaptopJobs:
     """This laptop's jobs: kept, scheduled and run one at a time."""
 
-    def __init__(self, *, access: Callable[[], tuple[bool, str]] = check_access,
+    def __init__(self, *, access: Callable[[], tuple[bool, str]] | None = None,
                  binary: Callable[[], str | None] = claude_binary, directory: Path | None = None):
         self.directory = directory or jobs_dir()
-        self._access = access
+        self._access = access or (lambda: check_access())  # looked up at call time (tests replace it)
         self._binary = binary
         self._access_cache: tuple[float, bool, str] | None = None
         self._lock = threading.RLock()

@@ -287,9 +287,11 @@ def test_memory_conflict_is_shown_and_resolved_in_the_portal(server):
     assert status == 200 and server.backend.text == "- a and b\n" and server.backend.conflict is None
 
 
-def test_a_job_change_anywhere_tells_the_portal_to_reload_jobs():
+def test_a_job_change_anywhere_tells_the_portal_to_reload_jobs(monkeypatch):
     from rigsby_client import jobs as jobs_module
     from rigsby_core.models.job import Job
+
+    monkeypatch.setattr(jobs_module, "check_access", lambda: (False, "not here"))  # never the real `claude`
 
     hub = Hub()
     version, state = hub.snapshot()
