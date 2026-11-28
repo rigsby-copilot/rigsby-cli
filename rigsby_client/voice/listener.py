@@ -88,6 +88,9 @@ class Listener:
         app = NSApplication.sharedApplication()
         app.setActivationPolicy_(_ACCESSORY_POLICY)
         self.overlay = MirrorSurface(Overlay(), self.hub)
+        # Questions and approvals from runs started elsewhere (the phone, another laptop) are shown here too,
+        # instead of being refused: answered with the panel's buttons, by holding fn, or in the portal.
+        self.link.fallback_ui = OverlayUI(self.overlay, threading.Event(), hub=self.hub)
         self._start_portal()
 
         if not accessibility_trusted(prompt=True):
@@ -199,7 +202,7 @@ class Listener:
     # Push-to-talk (main thread) ------------------------------------------------
 
     def _on_hold_start(self) -> None:
-        answering = self.ui is not None and self.ui.awaiting_answer
+        answering = self._answering() is not None
         if self.busy and not answering:
             self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
             return
@@ -252,7 +255,7 @@ class Listener:
         play("Pop")
         self.hub.set_phase("transcribing")
         self.overlay.show("Transcribing…", "", tone="busy")
-        answering = self.ui is not None and self.ui.awaiting_answer
+        answering = self._answering() is not None
 
         def work() -> None:
             audio = recording.finish()
@@ -309,11 +312,18 @@ class Listener:
         else:
             self.overlay.show(reason, "", tone="info", hide_after=1.5)
 
+    def _answering(self) -> OverlayUI | None:
+        """The UI waiting for a spoken or typed answer: this laptop's run, or a run started elsewhere."""
+        for ui in (self.ui, self.link.fallback_ui if self.link is not None else None):
+            if ui is not None and ui.awaiting_answer:
+                return ui
+        return None
+
     def _handle_text(self, text: str, selection: str | None = None) -> None:
         self.hub.set_phase("running" if self.busy else "idle")
-        if self.ui is not None and self.ui.awaiting_answer:
+        if (waiting := self._answering()) is not None:
             self.overlay.show(f"“{text}”" if text else "No answer heard", "", tone="busy")
-            self.ui.deliver_answer(text)
+            waiting.deliver_answer(text)
             return
         if not text:
             self.overlay.show(
@@ -434,8 +444,8 @@ class _PortalController:
         return None
 
     def answer(self, text: str) -> bool:
-        ui = self.listener.ui
-        if ui is None or not ui.awaiting_answer:
+        ui = self.listener._answering()
+        if ui is None:
             return False
         ui.deliver_answer(text.strip())
         return True
