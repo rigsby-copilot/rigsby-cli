@@ -164,6 +164,7 @@ class ServerLink:
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
         # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
         self.jobs = None
+        self.on_job_changed: Callable[[dict[str, Any]], None] | None = None  # a job changed on another laptop
 
     @classmethod
     def open(cls, settings: ServerSettings | None = None, sync: bool = True) -> "ServerLink":
@@ -326,6 +327,10 @@ class ServerLink:
     def _event(self, name: str, p: dict[str, Any]) -> None:
         if name == "clip.received":
             self._clipboard_received(str(p.get("from") or "another device"), str(p.get("text") or ""))
+            return
+        if name == "job.changed":
+            if self.on_job_changed is not None and isinstance(p.get("job"), dict):
+                self.on_job_changed(p["job"])
             return
         run = self.active_run
         if run is None or not run.accepts(p.get("run_id")):
