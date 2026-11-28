@@ -1,0 +1,268 @@
+import json
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+from rigsby_core.models.action import Action
+from rigsby_core.models.task import Step, StepResult, Task, TaskStatus
+from rigsby_client.portal.hub import PRESENCE_TTL, Hub, MirrorSurface
+from rigsby_client.portal.server import MemoryConflict, PortalServer
+from rigsby_client.voice.ui import Button, OverlayUI
+
+
+class Clock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeOverlay:
+    def __init__(self):
+        self.calls = []
+
+    def show(self, title, body="", *, tone="info", buttons=None, hide_after=None):
+        self.calls.append(("show", title, hide_after))
+
+    def set_title(self, title):
+        self.calls.append(("title", title))
+
+    def hide(self):
+        self.calls.append(("hide",))
+
+
+# Hub and mirror -----------------------------------------------------------------
+
+def test_panel_is_mirrored_and_buttons_work_from_the_portal():
+    hub, overlay = Hub(), FakeOverlay()
+    surface = MirrorSurface(overlay, hub)
+    pressed = []
+    surface.show("Approve this?", "send message", tone="warn",
+                 buttons=[Button("Deny", lambda: pressed.append("deny")), Button("Approve", lambda: pressed.append("ok"), True)])
+    panel = hub.snapshot()[1]["panel"]
+    assert panel["title"] == "Approve this?" and [b["label"] for b in panel["buttons"]] == ["Deny", "Approve"]
+    assert overlay.calls == [("show", "Approve this?", None)]
+    assert hub.press(panel["buttons"][1]["id"]) and pressed == ["ok"]
+    surface.show("Next", "")
+    assert not hub.press(panel["buttons"][0]["id"])  # stale buttons do nothing
+
+
+def test_overlay_hidden_while_portal_focused_and_restored_after():
+    clock = Clock()
+    hub, overlay = Hub(clock=clock), FakeOverlay()
+    surface = MirrorSurface(overlay, hub, clock=clock)
+    hub.presence(True)
+    assert overlay.calls == [("hide",)]
+    surface.show("Rigsby asks", "Which account?", tone="warn")
+    surface.set_title("Rigsby asks!")
+    assert overlay.calls == [("hide",)]  # nothing shown on screen while the portal is in front
+    assert hub.snapshot()[1]["panel"]["title"] == "Rigsby asks!"
+    clock.now += PRESENCE_TTL + 1  # heartbeats stopped (tab closed or browser in the background)
+    hub.check_presence()
+    assert overlay.calls[-1] == ("show", "Rigsby asks!", None)
+
+
+def test_blur_restores_with_remaining_time_and_expired_panels_stay_hidden():
+    clock = Clock()
+    hub, overlay = Hub(clock=clock), FakeOverlay()
+    surface = MirrorSurface(overlay, hub, clock=clock)
+    hub.presence(True)
+    surface.show("Done", "code 123456", tone="ok", hide_after=20)
+    clock.now += 5
+    hub.presence(False)
+    assert overlay.calls[-1] == ("show", "Done", 15)
+    hub.presence(True)
+    clock.now += 30
+    hub.presence(False)
+    assert overlay.calls[-1] == ("hide",)
+
+
+def test_run_lifecycle_through_overlay_ui():
+    hub, overlay = Hub(), FakeOverlay()
+    ui = OverlayUI(MirrorSurface(overlay, hub), threading.Event(), log=lambda _m: None, hub=hub)
+    hub.run_started("send this to Ravi", "voice", "hello")
+    ui.info("Run log: /x/runs/20260101-101010")
+    step = Step(1, "home", "open slack", Action("launch_app", {"app": "Slack"}), False)
+    ui.decision(step, type("D", (), {"screen_summary": "home", "progress": "open slack"})())
+    step.result = StepResult(True, "launched Slack")
+    ui.result(step)
+    state = hub.snapshot()[1]
+    assert state["phase"] == "running" and state["run"]["id"] == "20260101-101010"
+    assert len(state["run"]["steps"]) == 1 and state["run"]["steps"][0]["result"]["ok"]
+    task = Task("send this to Ravi", 25)
+    task.finish(TaskStatus.COMPLETED, "sent")
+    hub.run_finished(task)
+    state = hub.snapshot()[1]
+    assert state["phase"] == "idle" and state["run"]["status"] == "completed"
+
+
+# Server ---------------------------------------------------------------------------
+
+class Controller:
+    def __init__(self):
+        self.started, self.answers = [], []
+
+    def start(self, objective):
+        self.started.append(objective)
+        return None
+
+    def answer(self, text):
+        self.answers.append(text)
+        return True
+
+    def stop(self):
+        return False
+
+
+class FakeBackend:
+    """What RemoteBackend returns from the server (runs.list/get/screenshot, memory.get/put)."""
+
+    def __init__(self):
+        self.runs: dict[str, dict] = {}
+        self.shots: dict[str, dict[str, bytes]] = {}
+        self.text = ""
+
+    def list_runs(self):
+        return [{"id": i, "objective": t["objective"], "status": t["status"], "step_count": len(t["steps"])}
+                for i, t in sorted(self.runs.items(), reverse=True)]
+
+    def read_run(self, run_id):
+        task = self.runs.get(run_id)
+        return None if task is None else {**task, "id": run_id, "screenshots": sorted(self.shots.get(run_id, {}))}
+
+    def screenshot(self, run_id, name):
+        return self.shots.get(run_id, {}).get(name)
+
+    def memory(self):
+        return {"text": self.text, "path": "~/.config/rigsby/memory.md"}
+
+    def write_memory(self, text, base):
+        if base is not None and base != self.text:
+            raise MemoryConflict("The notes changed since you opened them.")
+        self.text = text if text.endswith("\n") or not text else text + "\n"
+        return self.memory()
+
+
+@pytest.fixture
+def server():
+    hub = Hub()
+    hub.controller = Controller()
+    s = PortalServer(hub, FakeBackend(), port=0)
+    s.start()
+    yield s
+    s.stop()
+
+
+def call(server, method, path, body=None, origin="same", host=None):
+    headers = {"Host": host or f"localhost:{server.port}"}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    if origin == "same":
+        headers["Origin"] = f"http://localhost:{server.port}"
+    elif origin:
+        headers["Origin"] = origin
+    req = urllib.request.Request(f"http://127.0.0.1:{server.port}{path}", method=method, headers=headers,
+                                 data=None if body is None else json.dumps(body).encode())
+    try:
+        with urllib.request.urlopen(req, timeout=5) as res:
+            return res.status, res.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
+def make_run(server, run_id, objective, status="completed"):
+    server.backend.runs[run_id] = {"objective": objective, "status": status, "summary": "ok", "steps": [],
+                                   "notes": [], "started_at": 1, "finished_at": 2, "source": "voice"}
+    server.backend.shots[run_id] = {"step_01.png": b"\x89PNG fake"}
+
+
+def test_state_runs_and_screenshots(server):
+    make_run(server, "20260101-090000", "older")
+    make_run(server, "20260102-090000", "newer")
+    status, body = call(server, "GET", "/api/state")
+    assert status == 200 and json.loads(body)["live"] is True
+    runs = json.loads(call(server, "GET", "/api/runs")[1])
+    assert [r["objective"] for r in runs] == ["newer", "older"]
+    detail = json.loads(call(server, "GET", "/api/runs/20260102-090000")[1])
+    assert detail["screenshots"] == ["step_01.png"]
+    assert call(server, "GET", "/api/runs/20260102-090000/step_01.png")[1].startswith(b"\x89PNG")
+    assert call(server, "GET", "/api/runs/..%2F..%2Fetc")[0] == 404
+    assert call(server, "GET", "/api/runs/20260102-090000/task.json")[0] == 404
+
+
+def test_memory_round_trip(server):
+    status, body = call(server, "PUT", "/api/memory", {"text": "- Slack: use Acme"})
+    assert status == 200 and server.backend.text == "- Slack: use Acme\n"
+    assert json.loads(call(server, "GET", "/api/memory")[1])["text"] == "- Slack: use Acme\n"
+
+
+def test_commands_reach_the_listener(server):
+    assert call(server, "POST", "/api/run", {"objective": "open blinkit"})[0] == 200
+    assert server.hub.controller.started == ["open blinkit"]
+    assert call(server, "POST", "/api/answer", {"text": "Acme"})[0] == 200
+    assert call(server, "POST", "/api/stop", {})[0] == 409
+    assert call(server, "POST", "/api/run", {"objective": "  "})[0] == 400
+    assert call(server, "POST", "/api/presence", {"focused": True})[0] == 200
+    assert server.hub.snapshot()[1]["portal_focused"] is True
+
+
+def test_other_websites_and_rebound_hosts_are_refused(server):
+    assert call(server, "POST", "/api/run", {"objective": "pay"}, origin="https://evil.example")[0] == 403
+    assert call(server, "PUT", "/api/memory", {"text": "x"}, origin="https://evil.example")[0] == 403
+    assert call(server, "GET", "/api/runs", host="evil.example")[0] == 403
+    # A cross-site form can't send JSON: anything else is refused.
+    req_status = call(server, "POST", "/api/run", None)[0]
+    assert req_status == 400
+    assert server.hub.controller.started == []
+
+
+def test_without_listener_history_and_memory_still_work():
+    s = PortalServer(None, FakeBackend(), port=0)
+    s.start()
+    try:
+        assert json.loads(call(s, "GET", "/api/state")[1]) == {"live": False}
+        assert call(s, "GET", "/api/runs")[0] == 200
+        assert call(s, "POST", "/api/run", {"objective": "x"})[0] == 503
+    finally:
+        s.stop()
+
+
+def test_memory_save_refuses_to_overwrite_a_newer_note(server):
+    server.backend.text = "- old\n- added by voice\n"   # changed on the server since the editor loaded it
+    status, body = call(server, "PUT", "/api/memory", {"text": "- old\n- typed\n", "base": "- old\n"})
+    assert status == 409 and "added by voice" in json.loads(body)["text"]
+    assert server.backend.text == "- old\n- added by voice\n"
+    current = server.backend.text
+    assert call(server, "PUT", "/api/memory", {"text": current + "- typed\n", "base": current})[0] == 200
+    assert server.backend.text == "- old\n- added by voice\n- typed\n"
+
+
+def test_hide_keeps_progress_off_screen_until_rigsby_needs_you():
+    hub, overlay = Hub(), FakeOverlay()
+    overlay.on_user_hide = None
+    surface = MirrorSurface(overlay, hub)
+    assert overlay.on_user_hide == surface.user_hide
+    surface.show("Step 1", "open Slack", tone="busy")
+    surface.user_hide()                                # clicked Hide
+    overlay.calls.clear()
+    surface.show("Step 2", "tap Ravi", tone="busy")
+    surface.set_title("Step 2…")
+    assert overlay.calls == []                         # progress stays hidden
+    assert hub.snapshot()[1]["panel"]["title"] == "Step 2…"  # but the portal sees it
+    surface.show("Approve this?", "send message", tone="warn")
+    assert overlay.calls == [("show", "Approve this?", None)]  # needs you: back on screen
+    surface.show("Step 3", "", tone="busy")
+    assert overlay.calls[-1] == ("show", "Step 3", None)       # and stays until hidden again
+
+
+def test_hidden_panel_is_not_restored_when_portal_loses_focus():
+    hub, overlay = Hub(), FakeOverlay()
+    surface = MirrorSurface(overlay, hub)
+    surface.show("Step 1", "", tone="busy")
+    surface.user_hide()
+    hub.presence(True)
+    hub.presence(False)
+    assert overlay.calls[-1] == ("hide",)

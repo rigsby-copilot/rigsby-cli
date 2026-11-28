@@ -1,0 +1,262 @@
+import threading
+import time
+
+import pytest
+
+from rigsby_client.voice.hotkey import FnHoldDetector
+from rigsby_client.voice.ui import OverlayUI
+
+np = pytest.importorskip("numpy")
+from rigsby_client.voice.transcriber import clean_command  # noqa: E402
+
+
+class FakeScheduler:
+    def __init__(self):
+        self.now = 0.0
+        self.pending = []
+
+    def schedule(self, delay, fn):
+        self.pending.append((self.now + delay, fn))
+
+    def advance(self, seconds):
+        self.now += seconds
+        due = [p for p in self.pending if p[0] <= self.now]
+        self.pending = [p for p in self.pending if p[0] > self.now]
+        for _, fn in due:
+            fn()
+
+
+def detector():
+    sched = FakeScheduler()
+    events = []
+    d = FnHoldDetector(
+        on_start=lambda: events.append("start"),
+        on_stop=lambda: events.append("stop"),
+        on_cancel=lambda reason: events.append(f"cancel:{reason}"),
+        schedule=sched.schedule,
+        clock=lambda: sched.now,
+    )
+    return d, sched, events
+
+
+def test_hold_speak_release():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.3)
+    assert events == ["start"]
+    sched.advance(1.5); d.fn_up()
+    assert events == ["start", "stop"]
+
+
+def test_quick_tap_never_starts():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.1); d.fn_up(); sched.advance(1)
+    assert events == []
+
+
+def test_fn_shortcut_never_starts_and_cancels_if_started():
+    d, sched, events = detector()
+    d.fn_down(); d.other_input(); sched.advance(1); d.fn_up()
+    assert events == []
+    d.fn_down(); sched.advance(0.3); d.other_input(); d.fn_up()
+    assert events == ["start", "cancel:Fn was used with another key"]
+
+
+def test_too_short_recording_is_cancelled():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.3); sched.advance(0.1); d.fn_up()
+    assert events == ["start", "cancel:Hold Fn while you speak"]
+
+
+def test_stale_timer_from_previous_press_is_ignored():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.1); d.fn_up()
+    d.fn_down(); sched.advance(0.16)  # first press's timer fires now, second's not yet
+    assert events == []
+    sched.advance(0.1)
+    assert events == ["start"]
+
+
+class FakeSurface:
+    def __init__(self):
+        self.shown = []
+
+    def show(self, title, body="", *, tone="info", buttons=None, hide_after=None):
+        self.shown.append({"title": title, "body": body, "tone": tone, "buttons": buttons or []})
+
+    def hide(self):
+        pass
+
+    def press(self, label, timeout=2.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            for screen in reversed(self.shown):
+                for button in screen["buttons"]:
+                    if button.label == label:
+                        button.action()
+                        return
+            time.sleep(0.01)
+        raise AssertionError(f"no {label!r} button shown")
+
+
+def run_in_thread(fn):
+    result = {}
+    thread = threading.Thread(target=lambda: result.setdefault("value", fn()))
+    thread.start()
+    return thread, result
+
+
+@pytest.mark.parametrize("label,expected", [("Approve", True), ("Deny", False)])
+def test_approval_needs_a_click(label, expected):
+    surface = FakeSurface()
+    ui = OverlayUI(surface, threading.Event(), log=lambda _m: None)
+    thread, result = run_in_thread(lambda: ui.confirm("tap 'Place order'", ["places the order"]))
+    surface.press(label)
+    thread.join(2)
+    assert result["value"] is expected
+    assert any(s["title"] == "Approve this?" and "Place order" in s["body"] for s in surface.shown)
+
+
+def test_stop_denies_pending_approval_and_sets_cancel():
+    surface = FakeSurface()
+    cancel = threading.Event()
+    ui = OverlayUI(surface, cancel, log=lambda _m: None)
+    thread, result = run_in_thread(lambda: ui.confirm("pay", ["payment"]))
+    time.sleep(0.05)
+    ui.stop()
+    thread.join(2)
+    assert result["value"] is False and cancel.is_set()
+
+
+def test_spoken_answer_is_delivered():
+    surface = FakeSurface()
+    ui = OverlayUI(surface, threading.Event(), log=lambda _m: None)
+    thread, result = run_in_thread(lambda: ui.ask("Which account?"))
+    deadline = time.time() + 2
+    while not ui.awaiting_answer and time.time() < deadline:
+        time.sleep(0.01)
+    ui.deliver_answer("the alaiy one")
+    thread.join(2)
+    assert result["value"] == "the alaiy one"
+    assert not ui.awaiting_answer
+
+
+@pytest.mark.parametrize("raw,clean", [
+    ("Hey Rigsby, open settings.", "open settings"),
+    ("Here Rigsby, get my GitHub code.", "get my GitHub code"),
+    ("Rigsby: order a coke.", "order a coke"),
+    ("open the rigsby app", "open the rigsby app"),
+])
+def test_wake_word_is_stripped(raw, clean):
+    assert clean_command(raw) == clean
+
+
+class Rect:
+    class _P:
+        def __init__(self, x, y): self.x, self.y = x, y
+
+    class _S:
+        def __init__(self, w, h): self.width, self.height = w, h
+
+    def __init__(self, x, y, w, h):
+        self.origin, self.size = Rect._P(x, y), Rect._S(w, h)
+
+
+def test_panel_is_kept_on_screen():
+    from rigsby_client.voice.overlay import clamp
+
+    area = Rect(0, 0, 1440, 900)
+    assert clamp(100, 800, 330, 120, area) == (100, 680)        # where the user put it
+    assert clamp(1300, 800, 330, 120, area) == (1110, 680)      # pushed in from the right edge
+    assert clamp(-50, 950, 330, 120, area) == (0, 780)          # above and left of the screen
+    assert clamp(100, 60, 330, 120, area) == (100, 0)           # grew past the bottom
+
+
+def test_panel_position_round_trips(tmp_path, monkeypatch):
+    from rigsby_client.voice import overlay
+
+    monkeypatch.setattr(overlay, "_position_file", lambda: tmp_path / "overlay.json")
+    assert overlay.load_anchor() is None
+    overlay.save_anchor(212.4, 640.6)
+    assert overlay.load_anchor() == (212.0, 641.0)
+
+
+def test_auto_engine_prefers_apple_when_available(monkeypatch):
+    from rigsby_client.voice import apple, transcriber
+
+    monkeypatch.setattr(apple, "unavailable_reason", lambda: None)
+    assert type(transcriber.make_transcriber("auto")).__name__ == "AppleTranscriber"
+    monkeypatch.setattr(apple, "unavailable_reason", lambda: "needs macOS 26")
+    assert type(transcriber.make_transcriber("auto")).__name__ == "WhisperTranscriber"
+    assert type(transcriber.make_transcriber("whisper")).__name__ == "WhisperTranscriber"
+    assert type(transcriber.make_transcriber("apple")).__name__ == "AppleTranscriber"
+
+
+def test_wav_written_for_apple_helper(tmp_path):
+    import wave as wavmod
+
+    from rigsby_client.voice.apple import write_wav
+
+    audio = np.sin(np.linspace(0, 100, 16000)).astype(np.float32) * 1.5  # clipped above 1.0
+    path = tmp_path / "a.wav"
+    write_wav(str(path), audio)
+    with wavmod.open(str(path)) as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()) == (16000, 1, 2, 16000)
+
+
+def test_missed_release_does_not_leave_push_to_talk_stuck():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.3); sched.advance(1.0)  # recording; the release event never arrives
+    d.fn_down(); sched.advance(0.3)  # next press still works
+    assert events == ["start", "stop", "start"]
+
+
+def test_failed_mic_start_does_not_look_like_recording(monkeypatch):
+    import sys
+    import types
+
+    from rigsby_client.voice.recorder import Recorder
+
+    class BrokenStream:
+        closed = False
+
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("device busy")
+
+        def close(self):
+            BrokenStream.closed = True
+
+    monkeypatch.setitem(sys.modules, "sounddevice", types.SimpleNamespace(InputStream=BrokenStream))
+    r = Recorder()
+    with pytest.raises(RuntimeError):
+        r.start()
+    assert not r.recording and BrokenStream.closed
+
+
+def test_detach_stops_recording_immediately_and_keeps_audio(monkeypatch):
+    import sys
+    import types
+
+    from rigsby_client.voice.recorder import Recorder
+
+    class Stream:
+        def __init__(self, callback, **kwargs):
+            self.callback = callback
+
+        def start(self):
+            self.callback(np.ones((160, 1), dtype=np.float32), 160, None, None)
+
+        def stop(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setitem(sys.modules, "sounddevice", types.SimpleNamespace(InputStream=Stream))
+    r = Recorder()
+    r.start()
+    recording = r.detach()
+    assert not r.recording
+    assert recording.finish().size == 160

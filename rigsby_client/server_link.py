@@ -1,0 +1,353 @@
+"""The laptop's connection to the Rigsby server.
+
+The laptop dials out to the server (wss://…/ws/laptop), proves it holds its pairing key
+(rigsby/handshake.py) and then talks over the sealed channel (rigsby/channel.py):
+
+* `remote_run()` starts a run on the server and drives a local UserInterface (terminal or overlay)
+  from the run's events, answering the server's approval and question requests.
+* `RemotePhoneConnection` sends phone commands through the server, so `Phone` and the CLI's phone
+  commands work unchanged.
+
+Settings (server URL and the laptop's pairing key) live in config_dir()/server.json, mode 0600.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, Callable
+
+from websockets.sync.client import connect as ws_connect
+
+from rigsby_core import config
+from rigsby_core.models.decision import decision_from_json
+from rigsby_core.channel import ChannelClosed, Peer, RemoteError
+from rigsby_core.handshake import HandshakeError, device_side
+from rigsby_core.models.task import Step, Task, TaskStatus
+from rigsby_core import crypto
+from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
+
+VERSION = "0.2.0"
+MAX_MESSAGE = 32 * 1024 * 1024
+STATUS_POLL_SECONDS = 5.0
+
+
+class ServerUnavailable(OperatorError):
+    """The laptop cannot reach (or is not connected to) the Rigsby server."""
+
+
+@dataclass
+class ServerSettings:
+    url: str
+    key_b64: str
+    key_id: str
+    paired_at: float
+
+    @property
+    def key(self) -> bytes:
+        return crypto.unb64(self.key_b64)
+
+
+def settings_path() -> Path:
+    return config.config_dir() / "server.json"
+
+
+def load_settings() -> ServerSettings | None:
+    path = settings_path()
+    if not path.exists():
+        return None
+    try:
+        return ServerSettings(**json.loads(path.read_text()))
+    except (ValueError, TypeError):
+        return None
+
+
+def save_settings(url: str, key: bytes) -> Path:
+    path = settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    settings = ServerSettings(normalize_url(url), crypto.b64(key), crypto.key_id(key), time.time())
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(asdict(settings), f, indent=2)
+    os.chmod(path, 0o600)
+    return path
+
+
+def forget_settings() -> bool:
+    path = settings_path()
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
+def normalize_url(url: str) -> str:
+    """`https://host`, `wss://host`, `host:8770` -> the server's base WebSocket URL, no trailing slash."""
+    url = url.strip()
+    if url.startswith("https://"):
+        url = "wss://" + url[len("https://"):]
+    elif url.startswith("http://"):
+        url = "ws://" + url[len("http://"):]
+    elif not url.startswith(("ws://", "wss://")):
+        url = "ws://" + url
+    url = url.rstrip("/")  # after the scheme, so a bare "wss://" is not read as a host
+    for suffix in ("/ws/laptop", "/ws/phone"):
+        if url.endswith(suffix):
+            url = url[: -len(suffix)]
+    return url
+
+
+class ServerLink:
+    """One connection to the server. `keep_connected()` turns it into a self-healing link (for the
+    long-running voice listener); otherwise a lost connection stays lost."""
+
+    def __init__(self, settings: ServerSettings):
+        self.settings = settings
+        self._peer: Peer | None = None
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self.connected_changed = threading.Condition()
+        self.active_run: "RemoteRun | None" = None
+        # Answers approvals and questions when no run started here is active (e.g. after a restart).
+        self.fallback_ui = None
+        self.on_state: Callable[[bool, str], None] | None = None  # (connected, message)
+        self.auto_reconnect = False
+
+    @classmethod
+    def open(cls, settings: ServerSettings | None = None) -> "ServerLink":
+        settings = settings or load_settings()
+        if settings is None:
+            raise ServerUnavailable("This laptop is not connected to a Rigsby server. Run: rigsby connect <url>")
+        link = cls(settings)
+        link.connect()
+        return link
+
+    # --- connecting ---------------------------------------------------------------------------------
+
+    def connect(self) -> None:
+        url = self.settings.url + "/ws/laptop"
+        try:
+            ws = ws_connect(url, max_size=MAX_MESSAGE, open_timeout=10, ping_interval=25, ping_timeout=20,
+                            close_timeout=2)
+        except Exception as e:  # noqa: BLE001 - DNS, refused, TLS, timeouts
+            raise ServerUnavailable(f"Cannot reach the Rigsby server at {self.settings.url}: {e}") from e
+        try:
+            challenge = device_side(ws, "laptop", self.settings.key, VERSION)
+        except HandshakeError as e:
+            ws.close()
+            raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Pair again: rigsby connect") from e
+        peer = Peer(ws, self.settings.key, challenge, sending="up", receiving="down",
+                    handlers={"ui.confirm": self._confirm, "ui.ask": self._ask},
+                    on_event=self._event, on_close=self._closed)
+        with self._lock:
+            self._peer = peer
+        peer.start()
+        self._state(True, f"Connected to {self.settings.url}")
+
+    def keep_connected(self) -> None:
+        """Reconnect in the background whenever the connection drops, with backoff."""
+        self.auto_reconnect = True
+
+        def loop() -> None:
+            delay = 1.0
+            while not self._stop.is_set():
+                if self.connected:
+                    with self.connected_changed:
+                        self.connected_changed.wait(5.0)
+                    delay = 1.0
+                    continue
+                try:
+                    self.connect()
+                    delay = 1.0
+                except ServerUnavailable as e:
+                    self._state(False, str(e))
+                    self._stop.wait(delay)
+                    delay = min(delay * 2, 30.0)
+
+        threading.Thread(target=loop, name="rigsby-server-link", daemon=True).start()
+
+    @property
+    def connected(self) -> bool:
+        peer = self._peer
+        return peer is not None and not peer.closed.is_set()
+
+    def wait_connected(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        with self.connected_changed:
+            while not self.connected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self.connected_changed.wait(remaining)
+        return True
+
+    def close(self) -> None:
+        self._stop.set()
+        peer = self._peer
+        if peer is not None:
+            peer.close()
+
+    def _closed(self, peer: Peer) -> None:
+        with self._lock:
+            if self._peer is peer:
+                self._peer = None
+        if not self._stop.is_set():
+            self._state(False, "Lost the connection to the Rigsby server")
+
+    def _state(self, connected: bool, message: str) -> None:
+        with self.connected_changed:
+            self.connected_changed.notify_all()
+        if self.on_state is not None:
+            try:
+                self.on_state(connected, message)
+            except Exception:  # noqa: BLE001
+                pass
+
+    # --- requests -------------------------------------------------------------------------------------
+
+    def request(self, method: str, params: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
+        peer = self._peer
+        if peer is None or peer.closed.is_set():
+            raise ServerUnavailable("Not connected to the Rigsby server")
+        try:
+            return peer.request(method, params, timeout=timeout)
+        except ChannelClosed as e:
+            raise ServerUnavailable(f"Lost the connection to the Rigsby server: {e}") from e
+        except TimeoutError as e:
+            raise ServerUnavailable(f"The Rigsby server did not answer {method}: {e}") from e
+
+    # --- from the server ------------------------------------------------------------------------------
+
+    def _ui(self, run_id: str | None):
+        run = self.active_run
+        if run is not None and run.accepts(run_id):
+            return run.ui
+        return self.fallback_ui
+
+    def _confirm(self, p: dict[str, Any]) -> dict[str, Any]:
+        ui = self._ui(p.get("run_id"))
+        if ui is None:
+            raise RemoteError("no_ui", "This laptop has nowhere to show the approval")
+        return {"approved": bool(ui.confirm(str(p.get("action", "")), list(p.get("reasons") or [])))}
+
+    def _ask(self, p: dict[str, Any]) -> dict[str, Any]:
+        ui = self._ui(p.get("run_id"))
+        if ui is None:
+            raise RemoteError("no_ui", "This laptop has nowhere to show the question")
+        return {"answer": str(ui.ask(str(p.get("question", ""))))}
+
+    def _event(self, name: str, p: dict[str, Any]) -> None:
+        run = self.active_run
+        if run is None or not run.accepts(p.get("run_id")):
+            return
+        if name == "ui.info":
+            run.ui.info(str(p.get("message", "")))
+        elif name == "ui.decision":
+            run.ui.decision(Step.from_json(p["step"]), decision_from_json(p["decision"]))
+        elif name == "ui.result":
+            run.ui.result(Step.from_json(p["step"]))
+        elif name == "run.finished":
+            run.finish(Task.from_json(p["task"]))
+
+
+class RemoteRun:
+    def __init__(self, ui) -> None:
+        self.ui = ui
+        self.run_id: str | None = None
+        self.task: Task | None = None
+        self.done = threading.Event()
+
+    def accepts(self, run_id: str | None) -> bool:
+        # Events can arrive before run.start has returned the id; the server runs one task at a time.
+        return self.run_id is None or run_id == self.run_id
+
+    def finish(self, task: Task) -> None:
+        if not self.done.is_set():
+            self.task = task
+            self.done.set()
+
+
+def remote_run(link: ServerLink, objective: str, ui, *, cancel: threading.Event | None = None,
+               spoken: bool = False, selected_text: str | None = None, source: str = "cli",
+               previous: str | None = None, model: str | None = None, max_steps: int | None = None) -> Task:
+    """Runs `objective` on the server, showing it on `ui`. Blocks until the run ends."""
+    cancel = cancel or threading.Event()
+    run = RemoteRun(ui)
+    link.active_run = run
+    try:
+        try:
+            started = link.request("run.start", {
+                "objective": objective, "spoken": spoken, "selected_text": selected_text, "source": source,
+                "previous": previous, "model": model, "max_steps": max_steps})
+        except RemoteError as e:
+            return _failed(objective, e.message)
+        except ServerUnavailable as e:
+            return _failed(objective, str(e))
+        run.run_id = started["run_id"]
+        cancel_sent = False
+        next_poll = time.monotonic() + STATUS_POLL_SECONDS
+        while not run.done.wait(0.25):
+            if cancel.is_set() and not cancel_sent:
+                try:
+                    link.request("run.cancel", {"run_id": run.run_id}, timeout=10)
+                    cancel_sent = True
+                except (ServerUnavailable, RemoteError):
+                    pass
+            if time.monotonic() >= next_poll:
+                next_poll = time.monotonic() + STATUS_POLL_SECONDS
+                if not link.connected:
+                    if not link.auto_reconnect:
+                        return _failed(objective, "Lost the connection to the Rigsby server; the run may "
+                                                  "still be going there (see the portal or `rigsby status`).")
+                    continue
+                # Catch a run.finished missed while disconnected.
+                try:
+                    status = link.request("run.status", {"run_id": run.run_id}, timeout=10)
+                    if status.get("state") == "finished" and status.get("task"):
+                        run.finish(Task.from_json(status["task"]))
+                except (ServerUnavailable, RemoteError):
+                    pass
+        return run.task  # type: ignore[return-value]
+    finally:
+        link.active_run = None
+
+
+def _failed(objective: str, message: str) -> Task:
+    task = Task(objective=objective, max_steps=0)
+    task.finish(TaskStatus.FAILED, message)
+    return task
+
+
+class RemotePhoneConnection:
+    """A `Connection` to the phone through the server."""
+
+    def __init__(self, link: ServerLink):
+        self.link = link
+
+    def call(self, path: str, payload: dict[str, Any] | None = None, *, binary: bool = False,
+             retries: int = 0, timeout: float | None = None) -> Any:
+        try:
+            result = self.link.request("phone.call", {"path": path, "payload": payload or {}, "binary": binary,
+                                                      "retries": retries, "timeout": timeout},
+                                       timeout=(timeout or 20.0) * (retries + 1) + 15.0)
+        except RemoteError as e:
+            if e.kind == "command":
+                raise CommandError(e.code or "unknown", e.message) from e
+            if e.kind == "unreachable":
+                raise OperatorUnreachable(e.message) from e
+            if e.kind == "auth":
+                raise OperatorAuthError(e.message) from e
+            raise OperatorError(e.message) from e
+        if binary:
+            return result["meta"], crypto.unb64(result["data_b64"])
+        return result["data"]
+
+    def health(self) -> dict[str, Any]:
+        return self.link.request("status")["phone"]
+
+    def close(self) -> None:
+        pass

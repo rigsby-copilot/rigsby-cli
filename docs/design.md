@@ -1,0 +1,139 @@
+# Rigsby laptop client (`client/`, package `rigsby_client`)
+
+`rigsby` is the laptop app. It dials out to the Rigsby server, starts runs, shows their progress (terminal, overlay, portal), answers the server's approval and question requests, watches the browser for sign-in pages, and sends one-off phone commands through the server. It never runs the agent itself.
+
+- **Install:** `python3 install.py client` (puts `rigsby` on the PATH; on macOS with the `voice` extra)
+- **Entry point:** `rigsby = rigsby_client.cli:main`
+- **Dependencies:** `rigsby-core`, `websockets`; extras `voice` (numpy, sounddevice, pyobjc on macOS) and `whisper` (faster-whisper)
+- **Portal:** React source in `client/web/`, built into `rigsby_client/portal/static/` (`npm run build`, or let the installer do it)
+- **Tests:** `cd client && uv run pytest`
+
+## Layout
+
+```
+client/
+├── pyproject.toml
+├── rigsby_client/
+│   ├── cli.py              # `rigsby`: commands + ConsoleUI
+│   ├── server_link.py      # the connection to the server: remote runs, phone commands via the server
+│   ├── portal/             # the portal's local web server (data from the server)
+│   ├── voice/              # `rigsby listen`: push-to-talk on macOS
+│   └── watch/              # watches the browser for helpful moments
+├── web/                    # the portal's React source
+└── tests/
+```
+
+---
+
+## `rigsby_client/cli.py` (`rigsby`)
+- `ConsoleUI` implements the orchestrator's `UserInterface` in the terminal: `info`, `decision`, `result`, `confirm` (the user must type `yes`) and `ask`. During `rigsby run` the server calls it through the channel.
+- `_link()` opens the server connection (or explains how to connect); `_phone()` is a `Phone` over `RemotePhoneConnection`.
+
+| Command | Function | What it does |
+|---|---|---|
+| `connect [url] [--code]` | `cmd_connect` | Derives the key from the code shown by `rigsby-server pair laptop`, connects (mutual proof), and saves `server.json`. |
+| `disconnect` | `cmd_disconnect` | Deletes `server.json`. |
+| `status` | `cmd_status` | Server, phone connection, connectors, current run; then device, screen, accessibility and lock state. |
+| `unlock` | `cmd_unlock` | Unlocks with the saved pattern after the user confirms. |
+| `screenshot [-o]`, `tree [--json]`, `apps [filter]`, `launch <app>` | | Phone commands through the server. |
+| `tap`, `swipe`, `back`, `home`, `type [--submit]` | `cmd_input` | One raw input through the server. |
+| `run <objective> [--max-steps --model --dry-run --always-screenshot]` | `cmd_run` | Runs the objective on the server; Ctrl-C sends `run.cancel`. |
+| `listen [...]` | `cmd_listen` | Voice mode (imports `voice` lazily). |
+| `portal [--port]` | `cmd_portal` | The portal on its own, with history and memory from the server. |
+| `memory` | `cmd_memory` | Prints the server's notes. |
+
+- `main()` maps `ServerUnavailable`, `CommandError`, `OperatorError` and `KeyboardInterrupt` (exit code 130) to friendly messages.
+
+
+## `rigsby_client/server_link.py`
+- `ServerSettings` in `config_dir()/server.json` (mode `0600`): URL and the laptop's key. `normalize_url` turns `https://host` into `wss://host`, a bare `host:port` into `ws://`.
+- `ServerLink.open()` connects and authenticates; `keep_connected()` reconnects with backoff (1–30 s) for the voice listener and portal. `fallback_ui` answers approvals when no run started here is active.
+- `remote_run(link, objective, ui, cancel=…, spoken=…, selected_text=…, source=…, previous=…)` starts the run, routes its events and questions to `ui`, sends `run.cancel` when `cancel` is set, polls `run.status` to catch an end missed while disconnected, and returns the `Task`.
+- `RemotePhoneConnection` sends `phone.call` and turns the server's errors back into `CommandError` / `OperatorUnreachable` / `OperatorAuthError`.
+
+---
+
+
+## `rigsby_client/voice/` (macOS push-to-talk: `rigsby listen`)
+
+### `__init__.py`
+A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
+
+### `listener.py`
+`Listener` is the background app.
+- `run()` loads `server.json` (or explains `rigsby connect`), opens a self-healing `ServerLink`, sets up NSApplication as an accessory (no Dock icon), creates the `Overlay`, checks Accessibility trust, loads the speech model in a background thread, installs the Fn monitor, starts the browser watcher and runs the Cocoa event loop. A 0.25 s tick keeps Ctrl-C responsive.
+- `_on_signal()`: the first Ctrl-C cancels the run, stops recording, hides the overlay and exits with 130. A second Ctrl-C forces an exit.
+- `_load_model()` falls back from Apple speech to Whisper unless `--stt apple` was given.
+- Push-to-talk: `_on_hold_start` (mic on, "Tink" sound, level meter in `_tick_level`), `_on_hold_end` (transcribe in a thread, then `clean_command`), `_on_hold_cancel`, and `_handle_text` (sends an answer to a pending `ask`, or starts a run).
+- Browser triggers: `_start_browser_watch` loads the triggers and starts `BrowserWatcher`. `_on_browser_url` passes URLs to `TriggerMatcher`. `_offer` shows "Not now / Yes" on the overlay without interrupting a busy run, and `_accept` starts the trigger's objective.
+- `_run()` runs the objective on the server with `remote_run(..., OverlayUI)` on a worker thread; approvals and questions arrive from the server. At the end it shows "Done / Stopped / Couldn't finish" with a **Copy code** button (digits taken with `extract_code`) or a **Copy** button.
+
+### `hotkey.py`
+- `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. Any other key or modifier cancels (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
+- `install_fn_monitor()` sets up an `NSEvent` global monitor for flags-changed and key-down events.
+- `accessibility_trusted()` wraps `AXIsProcessTrustedWithOptions`.
+
+### `recorder.py`
+`Recorder` captures 16 kHz mono float32 audio with `sounddevice`, capped at 60 s. It exposes `level` (RMS) for the meter.
+
+### `transcriber.py`
+- `SAMPLE_RATE=16000` and `VOCABULARY_HINT` (Blinkit, WhatsApp, Authenticator…).
+- `clean_command()` strips a leading "Hey Rigsby," and close mishearings.
+- `WhisperTranscriber` uses faster-whisper on CPU with int8, VAD and beam 1, and skips audio shorter than 0.3 s.
+- `make_transcriber(engine)`: `auto` picks Apple speech if available, otherwise Whisper.
+
+### `apple.py`
+The Python side of Apple's on-device SpeechAnalyzer (macOS 26+).
+- `unavailable_reason()` checks for macOS, version ≥ 26 and `swiftc`.
+- `build_helper()` compiles `apple_stt.swift` once into the cache dir as `rigsby-stt-<sha12>`.
+- `write_wav()` writes 16-bit PCM.
+- `AppleTranscriber` keeps the helper running with `--serve` and talks to it in JSON lines over stdin/stdout, one temporary WAV per request.
+
+### `apple_stt.swift`
+A Swift CLI (`rigsby-stt`) that uses `SpeechTranscriber`, `SpeechAnalyzer` and `AssetInventory`. It downloads the model if needed and warms up with half a second of silence (the first transcription takes ~3 s). In `--serve` mode it prints `{"ready":true}` and then answers `{"path"}` requests with `{"text"}` or `{"error"}`. It can also transcribe a single file.
+
+### `overlay.py`
+A floating AppKit `NSPanel` (HUD material, non-activating, on all Spaces). Its public methods are thread-safe through `AppHelper.callAfter`.
+- `show(title, body, tone, buttons, hide_after)`, `set_title`, `hide`, `reset_position`.
+- Tone colours: listen, busy, warn, ok, error, info.
+- The panel can be dragged. Its position is saved to `config_dir()/overlay.json` and kept on screen with `clamp()`. By default it sits at the right edge, vertically centred.
+- Helpers: `play(sound)` and `copy_to_clipboard(text)`.
+
+### `ui.py`
+`OverlayUI` implements `UserInterface` on any `Surface`, so it can be tested without AppKit.
+- `confirm()` requires a click on Approve or Deny (a spoken "yes" is not accepted) and times out after 180 s.
+- `ask()` waits for a spoken answer (`deliver_answer`) or Skip, for up to 180 s.
+- `stop()` sets `cancel_event`, which also denies any pending wait.
+- `Button(label, action, primary)` dataclass.
+
+---
+
+## `rigsby_client/watch/`
+
+### `__init__.py`
+A docstring: watches the laptop for moments where Rigsby can help.
+
+### `browser.py`
+- `BROWSERS` maps bundle ids (Chrome variants, Chromium, Brave, Edge, Vivaldi, Arc, Safari and Safari TP) to the AppleScript expression that returns the front tab's URL.
+- `frontmost_bundle_id()` uses `NSWorkspace`.
+- `BrowserWatcher` polls every 2 s on a daemon thread, only while a supported browser is in front, using `osascript`. On error `-1743` (Automation permission denied) it remembers the browser and prints how to allow access.
+
+### `triggers.py`
+Pure logic.
+- `Trigger(name, hosts globs, title, question, objective, account_suffixes)` with `matches()`, `account()` (an account alias from a host like `<alias>.signin.aws.amazon.com`) and `objective_for()`.
+- `DEFAULT_TRIGGERS`: **aws**. When an AWS sign-in page is open, it offers to read the code from Microsoft Authenticator.
+- `load_triggers()` merges the built-in triggers with `config_dir()/triggers.json`; a trigger with the same name replaces the built-in one.
+- `TriggerMatcher.observe(url)` makes at most one offer per page visit, with a 10-minute cooldown per (trigger, host).
+- `extract_code()` returns the last 6-digit (optionally `123 456` / `123-456`) or 8-digit code in a summary.
+
+---
+
+
+## `tests/`
+
+| File | Covers |
+|---|---|
+| `conftest.py` | `isolated_home` fixture (points `RIGSBY_HOME` at a temporary directory). |
+| `test_triggers.py` | AWS URL matching, one offer per visit plus cooldown, account hint, `extract_code`, custom triggers file. |
+| `test_voice.py` | Fn detector states, overlay approval, spoken answers, wake-word stripping, panel clamping and position, engine selection, WAV writing. |
+| `test_portal.py` | The hub's live state, the portal's HTTP API against a fake server backend (runs, screenshots, memory and its conflict check), commands reaching the listener, other websites and rebound hosts refused. |

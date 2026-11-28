@@ -1,0 +1,152 @@
+// Types and calls for the API served by `rigsby listen` (client/rigsby_client/portal/server.py).
+
+export type Tone = "info" | "busy" | "ok" | "warn" | "error" | "listen";
+export type Phase = "idle" | "listening" | "transcribing" | "running";
+
+export interface PanelButton {
+  id: string;
+  label: string;
+  primary: boolean;
+}
+
+export interface Panel {
+  title: string;
+  body: string;
+  tone: Tone;
+  buttons: PanelButton[];
+}
+
+export interface Action {
+  type: string;
+  [field: string]: unknown;
+}
+
+export interface Step {
+  index: number;
+  screen_summary: string;
+  progress: string;
+  action: Action;
+  sensitive: boolean;
+  result: { ok: boolean; message: string } | null;
+  foreground_package: string | null;
+  started_at: number;
+}
+
+export interface LiveRun {
+  id: string | null;
+  objective: string;
+  source: string;
+  selected_text: string | null;
+  status: string;
+  summary: string | null;
+  steps: Step[];
+  notes: string[];
+  started_at: number;
+  finished_at: number | null;
+}
+
+export interface LiveState {
+  live: boolean;
+  phase?: Phase;
+  panel?: Panel | null;
+  run?: LiveRun | null;
+  waiting?: { kind: "question" | "approval"; text: string } | null;
+  portal_focused?: boolean;
+}
+
+export interface RunSummary {
+  id: string;
+  objective: string;
+  status: string;
+  summary: string | null;
+  source: string;
+  selected_text: string | null;
+  started_at: number;
+  finished_at: number | null;
+  step_count: number;
+}
+
+export interface RunDetail {
+  id: string;
+  objective: string;
+  status: string;
+  summary: string | null;
+  source?: string;
+  selected_text?: string | null;
+  memory?: string;
+  notes: string[];
+  steps: Step[];
+  started_at: number;
+  finished_at: number | null;
+  screenshots: string[];
+}
+
+export interface Memory {
+  text: string;
+  path: string;
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method,
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error ?? `${res.status} ${res.statusText}`);
+  return data as T;
+}
+
+export const api = {
+  runs: () => request<RunSummary[]>("GET", "/api/runs"),
+  run: (id: string) => request<RunDetail>("GET", `/api/runs/${id}`),
+  screenshotUrl: (id: string, name: string) => `/api/runs/${id}/${name}`,
+  memory: () => request<Memory>("GET", "/api/memory"),
+  /** `base` is the text the edit started from; the server refuses (409) if the file has changed since. */
+  saveMemory: (text: string, base: string) => request<Memory>("PUT", "/api/memory", { text, base }),
+  start: (objective: string) => request<{ ok: true }>("POST", "/api/run", { objective }),
+  answer: (text: string) => request<{ ok: true }>("POST", "/api/answer", { text }),
+  stop: () => request<{ ok: true }>("POST", "/api/stop", {}),
+  press: (id: string) => request<{ ok: true }>("POST", `/api/buttons/${id}`, {}),
+  presence: (focused: boolean) => request<{ ok: true }>("POST", "/api/presence", { focused }),
+};
+
+/** Same wording as Action.describe() in core/rigsby_core/models/action.py. */
+export function describeAction(a: Action): string {
+  const s = (k: string) => String(a[k] ?? "");
+  switch (a.type) {
+    case "tap":
+    case "long_press":
+      return `${a.type === "tap" ? "Tap" : "Long-press"} at (${s("x")}, ${s("y")})`;
+    case "tap_element":
+      return `Tap element [${s("element")}]`;
+    case "swipe":
+      return `Swipe (${s("x")}, ${s("y")}) → (${s("x2")}, ${s("y2")})`;
+    case "scroll":
+      return `Scroll ${s("direction")}`;
+    case "type_text":
+      return `Type “${s("text")}”${a.submit ? " and submit" : ""}`;
+    case "launch_app":
+      return `Open ${s("app")}`;
+    case "find_app":
+      return a.query ? `Look for app “${s("query")}”` : "List apps";
+    case "wait":
+      return `Wait ${a.seconds ?? 1.5}s`;
+    case "back":
+      return "Back";
+    case "home":
+      return "Home";
+    case "ask_user":
+      return `Asked: ${s("question")}`;
+    case "wait_for_user":
+      return `Waited for you: ${s("reason")}`;
+    case "remember":
+      return `Noted: ${s("note")}`;
+    case "done":
+      return `Done: ${s("summary")}`;
+    case "fail":
+      return `Gave up: ${s("summary")}`;
+    default:
+      return a.type;
+  }
+}

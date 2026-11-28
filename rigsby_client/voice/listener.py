@@ -1,0 +1,387 @@
+"""`rigsby listen`: a background push-to-talk listener.
+
+Hold Fn → overlay shows "Listening" and the mic records. Release → speech is transcribed on
+this Mac → the command runs on the Rigsby server, like `rigsby run`, with progress, approvals
+(buttons) and questions (answered by holding Fn again) on the overlay.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import sys
+import threading
+import time
+import traceback
+
+from AppKit import NSApplication
+from PyObjCTools import AppHelper
+
+from rigsby_client.server_link import ServerLink, load_settings, remote_run
+from rigsby_core.models.task import TaskStatus, recap
+from rigsby_client.portal.hub import Hub, MirrorSurface
+from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
+from rigsby_client.voice.hotkey import FnHoldDetector, accessibility_trusted, fn_is_down, install_fn_monitor
+from rigsby_client.voice.overlay import Overlay, copy_to_clipboard, play
+from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
+from rigsby_client.voice.selection import selected_text as read_selection
+from rigsby_client.watch.browser import BrowserWatcher
+from rigsby_client.watch.triggers import (DEFAULT_TRIGGERS, Match, TriggerMatcher, extract_code, load_triggers, triggers_path)
+from rigsby_client.voice.apple import AppleSpeechUnavailable
+from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
+from rigsby_client.voice.ui import Button, OverlayUI
+
+# A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
+# exit. Harmless, so keep it out of the terminal (the tracker reads this when it starts).
+os.environ.setdefault("PYTHONWARNINGS", "ignore::UserWarning:multiprocessing.resource_tracker")
+
+_ACCESSORY_POLICY = 1  # no Dock icon, no menu bar
+LEVEL_BARS = "▁▂▃▄▅▆▇█"
+# Fn must read as released this many ticks in a row (0.1s each) before a missed release is assumed.
+FN_RELEASE_TICKS = 2
+
+
+class Listener:
+    def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
+                 stt: str = "auto", locale: str = "en-US", watch_browser: bool = True,
+                 portal_port: int | None = PORTAL_PORT):
+        self.stt = stt
+        self.whisper_model = whisper_model
+        self.transcriber = make_transcriber(stt, whisper_model, locale)
+        self.recorder = Recorder()
+        self.claude_model = claude_model
+        self.watch_browser = watch_browser
+        self.max_steps = max_steps
+        self.busy = False  # an agent run is in progress
+        self.ui: OverlayUI | None = None
+        self.overlay: MirrorSurface | None = None
+        self.hub = Hub()
+        self.portal_port = portal_port
+        self._last_recap: str | None = None  # the previous run, so "that was wrong, remember…" makes sense
+        self._listening_since = 0.0
+        self._fn_up_ticks = 0
+        self._stopping = False
+        self.link: ServerLink | None = None
+
+    def run(self) -> int:
+        settings = load_settings()
+        if settings is None:
+            print("Not connected to a Rigsby server. Run: rigsby connect <url>")
+            return 1
+        self.link = ServerLink(settings)
+        self.link.on_state = lambda connected, message: print(("· " if connected else "! ") + message)
+        self.link.keep_connected()
+        # Show progress immediately even when output is piped or redirected to a log file.
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(line_buffering=True)
+        app = NSApplication.sharedApplication()
+        app.setActivationPolicy_(_ACCESSORY_POLICY)
+        self.overlay = MirrorSurface(Overlay(), self.hub)
+        self._start_portal()
+
+        if not accessibility_trusted(prompt=True):
+            print(
+                "Rigsby needs Accessibility access to notice the Fn key.\n"
+                "  System Settings → Privacy & Security → Accessibility → enable your terminal app,\n"
+                "  then quit and re-run `rigsby listen`."
+            )
+        print(f"Loading speech model ({self.transcriber.model_name})…")
+        threading.Thread(target=self._load_model, daemon=True).start()
+
+        self.detector = FnHoldDetector(
+            on_start=self._on_hold_start,
+            on_stop=self._on_hold_end,
+            on_cancel=self._on_hold_cancel,
+            schedule=lambda delay, fn: AppHelper.callLater(delay, fn),
+            clock=time.monotonic,
+        )
+        self._monitor = install_fn_monitor(self.detector)
+        if self.watch_browser:
+            self._start_browser_watch()
+        print("Rigsby is listening. Hold fn and speak; release to run. Ctrl-C to quit.")
+        signal.signal(signal.SIGINT, self._on_signal)
+        signal.signal(signal.SIGTERM, self._on_signal)
+        self._keep_python_awake()
+        AppHelper.runEventLoop(installInterrupt=False)
+        return 130 if self._stopping else 0
+
+    # Portal ---------------------------------------------------------------------
+
+    def _start_portal(self) -> None:
+        self.hub.dispatch = AppHelper.callAfter
+        self.hub.controller = _PortalController(self)
+        self.hub.start_presence_watch()
+        if self.portal_port is None:
+            return
+        try:
+            server = PortalServer(self.hub, port=self.portal_port, backend=RemoteBackend(self.link))
+        except OSError as e:
+            print(f"Portal not started (port {self.portal_port}: {e}). Use --portal-port to pick another.")
+            return
+        server.start()
+        print(f"Portal: {server.url}")
+
+    # Shutdown -------------------------------------------------------------------
+
+    def _keep_python_awake(self) -> None:
+        """The Cocoa run loop is native code; Python only handles Ctrl-C when Python code
+        runs. A cheap periodic tick makes signals take effect within a quarter second."""
+        if not self._stopping:
+            AppHelper.callLater(0.25, self._keep_python_awake)
+
+    def _on_signal(self, signum, frame) -> None:
+        if self._stopping:  # second Ctrl-C: quit now
+            os._exit(130)
+        self._stopping = True
+        print("\nStopping Rigsby… (press Ctrl-C again to force)", flush=True)
+        if self.ui is not None:
+            self.ui.cancel_event.set()
+        self.recorder.detach()  # closing the stream can block; exiting closes it anyway
+        if self.overlay is not None:
+            self.overlay.hide()
+        # Everything that matters is stopped; exit with the conventional Ctrl-C status.
+        # (Stopping the Cocoa event loop instead would exit with 0 from inside AppKit.)
+        sys.stdout.flush()
+        os._exit(130)
+
+    def _load_model(self) -> None:
+        started = time.time()
+        try:
+            self.transcriber.load()
+        except AppleSpeechUnavailable as e:
+            if self.stt == "apple":
+                print(f"Apple speech recognition is unavailable: {e}")
+                return
+            print(f"Apple speech recognition is unavailable ({e}); falling back to Whisper.")
+            self.transcriber = WhisperTranscriber(self.whisper_model)
+            try:
+                self.transcriber.load()
+            except Exception as e2:  # noqa: BLE001
+                print(f"Could not load Whisper either: {e2}")
+                return
+        except Exception as e:  # noqa: BLE001
+            print(f"Could not load the speech model: {e}")
+            return
+        print(f"Speech recognition ready: {self.transcriber.model_name} ({time.time() - started:.1f}s).")
+
+    # Push-to-talk (main thread) ------------------------------------------------
+
+    def _on_hold_start(self) -> None:
+        answering = self.ui is not None and self.ui.awaiting_answer
+        if self.busy and not answering:
+            self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
+            return
+        try:
+            self.recorder.start()
+        except Exception as e:  # noqa: BLE001
+            self.overlay.show("Microphone unavailable", str(e), tone="error", hide_after=4)
+            return
+        play("Tink")
+        self.hub.set_phase("listening")
+        self._listening_since = time.monotonic()
+        self._fn_up_ticks = 0
+        self.overlay.show("Listening…", "Release fn when you're done." if not answering else "Say your answer, then release fn.",
+                          tone="listen")
+        self._tick_level()
+
+    def _tick_level(self) -> None:
+        if not self.recorder.recording:
+            return
+        # The Fn-up event is not always delivered (e.g. under Secure Input, or when focus moves to
+        # another app or Rigsby's panel mid-press). Check the key itself so listening always ends.
+        self._fn_up_ticks = 0 if self._fn_held() else self._fn_up_ticks + 1
+        if self._fn_up_ticks >= FN_RELEASE_TICKS or self.recorder.seconds >= MAX_SECONDS:
+            self._release()
+            return
+        level = min(len(LEVEL_BARS) - 1, int(self.recorder.level * 60))
+        seconds = time.monotonic() - self._listening_since
+        self.overlay.set_title(f"Listening…  {LEVEL_BARS[: level + 1]:<8} {seconds:4.1f}s")
+        AppHelper.callLater(0.1, self._tick_level)
+
+    @staticmethod
+    def _fn_held() -> bool:
+        try:
+            return fn_is_down()
+        except Exception:  # noqa: BLE001 - if we can't tell, rely on events
+            return True
+
+    def _release(self) -> None:
+        """End listening as if Fn had been released."""
+        if self.detector.held:
+            self.detector.fn_up()  # stop or cancel, like a real release
+        if self.recorder.recording:  # the detector had already let go: don't keep the mic open
+            self._on_hold_end()
+
+    def _on_hold_end(self) -> None:
+        if not self.recorder.recording:
+            return
+        recording = self.recorder.detach()  # closing the stream can block, so do it off the main thread
+        play("Pop")
+        self.hub.set_phase("transcribing")
+        self.overlay.show("Transcribing…", "", tone="busy")
+        answering = self.ui is not None and self.ui.awaiting_answer
+
+        def work() -> None:
+            audio = recording.finish()
+            selection = None
+            if not answering:
+                try:  # after fn is up, so the ⌘C fallback can't cancel the recording
+                    selection = read_selection(own_pid=os.getpid())
+                except Exception as e:  # noqa: BLE001
+                    print(f"Couldn't read the selected text: {e}")
+            try:
+                text = clean_command(self.transcriber.transcribe(audio))
+            except Exception as e:  # noqa: BLE001
+                text = ""
+                print(f"Transcription failed: {e}")
+            AppHelper.callAfter(self._handle_text, text, selection)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_hold_cancel(self, reason: str) -> None:
+        if self.recorder.recording:
+            threading.Thread(target=self.recorder.detach().finish, daemon=True).start()
+        self.hub.set_phase("running" if self.busy else "idle")
+        if reason.startswith("Fn was used"):
+            if not self.busy:
+                self.overlay.hide()
+        else:
+            self.overlay.show(reason, "", tone="info", hide_after=1.5)
+
+    def _handle_text(self, text: str, selection: str | None = None) -> None:
+        self.hub.set_phase("running" if self.busy else "idle")
+        if self.ui is not None and self.ui.awaiting_answer:
+            self.overlay.show(f"“{text}”" if text else "No answer heard", "", tone="busy")
+            self.ui.deliver_answer(text)
+            return
+        if not text:
+            self.overlay.show(
+                "Didn't catch that",
+                "Hold fn while speaking. If this keeps happening, allow Microphone access for your terminal app.",
+                tone="info", hide_after=3,
+            )
+            return
+        self._start_run(text, selected_text=selection, source="voice")
+
+    # Browser triggers -------------------------------------------------------------
+
+    def _start_browser_watch(self) -> None:
+        try:
+            triggers = load_triggers()
+        except (OSError, ValueError, TypeError) as e:
+            print(f"Ignoring {triggers_path()}: {e}")
+            triggers = list(DEFAULT_TRIGGERS)
+        self._matcher = TriggerMatcher(triggers)
+        self._browser_watcher = BrowserWatcher(on_url=self._on_browser_url)
+        self._browser_watcher.start()
+        print(f"Watching the browser for: {', '.join(t.title for t in triggers)} (--no-watch to turn off)")
+
+    def _on_browser_url(self, url: str | None) -> None:
+        """Watcher thread. Matching is local; nothing is sent anywhere."""
+        if os.environ.get("RIGSBY_WATCH_DEBUG"):
+            print(f"[watch] front tab: {url}")
+        match = self._matcher.observe(url)
+        if match is not None:
+            AppHelper.callAfter(self._offer, match)
+
+    def _offer(self, match: Match) -> None:
+        if self.busy or self.recorder.recording:
+            print(f"\n{match.trigger.title} detected ({match.host}), but rigsby is busy; will offer on the next visit")
+            return  # never interrupt
+        print(f"\n{match.trigger.title} detected ({match.host})")
+        self.overlay.show(
+            match.trigger.title,
+            f"{match.trigger.question}\n{match.host}",
+            tone="warn",
+            buttons=[Button("Not now", self.overlay.hide), Button("Yes", lambda: self._accept(match), primary=True)],
+            hide_after=45,
+        )
+
+    def _accept(self, match: Match) -> None:
+        if not self.busy:
+            self._start_run(match.objective, spoken=False, source="trigger")
+
+    # Agent runs (worker thread) --------------------------------------------------
+
+    def _start_run(self, objective: str, spoken: bool = True, selected_text: str | None = None,
+                   source: str = "voice") -> None:
+        self.busy = True
+        cancel = threading.Event()
+        self.ui = OverlayUI(self.overlay, cancel, hub=self.hub)
+        self.hub.run_started(objective, source, selected_text)
+        detail = "Starting…"
+        print(f"\nObjective: {objective}")
+        if selected_text:
+            preview = " ".join(selected_text.split())
+            preview = preview if len(preview) <= 80 else preview[:79] + "…"
+            detail = f"With selected text: “{preview}”\nStarting…"
+            print(f"Selected text ({len(selected_text)} chars): {preview}")
+        self.overlay.show(f"“{objective}”", detail, tone="busy", buttons=[self.ui.stop_button()])
+        threading.Thread(target=self._run, args=(objective, cancel, spoken, selected_text, source),
+                         daemon=True).start()
+
+    def _run(self, objective: str, cancel: threading.Event, spoken: bool = True,
+             selected_text: str | None = None, source: str = "voice") -> None:
+        task = None
+        error = "Rigsby hit an error"
+        try:
+            task = remote_run(self.link, objective, self.ui, cancel=cancel, spoken=spoken,
+                              selected_text=selected_text, source=source, previous=self._last_recap,
+                              model=self.claude_model, max_steps=self.max_steps)
+            self._last_recap = recap(task)
+            title, tone = {
+                TaskStatus.COMPLETED: ("Done", "ok"),
+                TaskStatus.CANCELLED: ("Stopped", "info"),
+            }.get(task.status, ("Couldn't finish", "error"))
+            summary = task.summary or ""
+            print(f"{task.status.value.upper()}: {summary}")
+            buttons = [Button("Dismiss", self.overlay.hide)]
+            if summary and task.status == TaskStatus.COMPLETED:
+                code = extract_code(summary)
+                if code:  # e.g. a 2FA code: copy just the digits, ready to paste
+                    buttons.insert(0, Button("Copy code", lambda: copy_to_clipboard(code)))
+                else:
+                    buttons.insert(0, Button("Copy", lambda: copy_to_clipboard(summary)))
+            self.overlay.show(title, summary, tone=tone, buttons=buttons, hide_after=20)
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            error = str(e)[:300]
+            self.overlay.show("Rigsby hit an error", error, tone="error",
+                              buttons=[Button("Dismiss", self.overlay.hide)], hide_after=15)
+        finally:
+            self.busy = False
+            self.ui = None
+            if task is not None:
+                self.hub.run_finished(task)
+            else:
+                self.hub.run_finished(None, "failed", error)
+
+
+class _PortalController:
+    """What the portal may ask of the listener. Called from server threads."""
+
+    def __init__(self, listener: Listener):
+        self.listener = listener
+
+    def start(self, objective: str) -> str | None:
+        if self.listener.busy:
+            return "Rigsby is busy with another task. Stop it first."
+        if self.listener.recorder.recording:
+            return "Rigsby is listening to you right now."
+        self.listener.busy = True  # claim it now so a double submit can't start two runs
+        AppHelper.callAfter(self.listener._start_run, objective, False, None, "portal")
+        return None
+
+    def answer(self, text: str) -> bool:
+        ui = self.listener.ui
+        if ui is None or not ui.awaiting_answer:
+            return False
+        ui.deliver_answer(text.strip())
+        return True
+
+    def stop(self) -> bool:
+        ui = self.listener.ui
+        if ui is None:
+            return False
+        AppHelper.callAfter(ui.stop)
+        return True
