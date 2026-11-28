@@ -682,3 +682,15 @@ main {
     align-items: stretch;
   }
 }
+
+/* Memory conflict resolver */
+.conflict h3 { font-size: 13px; margin: 14px 0 6px; color: var(--muted); font-weight: 600; }
+.conflict-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.conflict-sides pre {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 260px; overflow: auto;
+}
+@media (max-width: 640px) { .conflict-sides { grid-template-columns: 1fr; } }
+.memory-foot { flex-wrap: wrap; gap: 8px; }
+.memory-foot button { white-space: nowrap; }

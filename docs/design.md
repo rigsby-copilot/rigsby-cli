@@ -16,6 +16,8 @@ client/
 ├── rigsby_client/
 │   ├── cli.py              # `rigsby`: commands + ConsoleUI
 │   ├── server_link.py      # the connection to the server: remote runs, phone commands via the server
+│   ├── memory_repo.py      # this laptop's memory: a git repo of memory.md (commits, bundles, merges)
+│   ├── memory_sync.py      # answers the server's memory and sync requests
 │   ├── portal/             # the portal's local web server (data from the server)
 │   ├── voice/              # `rigsby listen`: push-to-talk on macOS
 │   └── watch/              # watches the browser for helpful moments
@@ -31,7 +33,7 @@ client/
 
 | Command | Function | What it does |
 |---|---|---|
-| `connect [url] [--code]` | `cmd_connect` | Derives the key from the code shown by `rigsby-server pair laptop`, connects (mutual proof), and saves `server.json`. |
+| `connect [url] [--email] [--name]` | `cmd_connect` | Signs in with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), and saves `server.json`. |
 | `disconnect` | `cmd_disconnect` | Deletes `server.json`. |
 | `status` | `cmd_status` | Server, phone connection, connectors, current run; then device, screen, accessibility and lock state. |
 | `unlock` | `cmd_unlock` | Unlocks with the saved pattern after the user confirms. |
@@ -53,6 +55,10 @@ client/
 
 ---
 
+
+## Memory (`memory_repo.py`, `memory_sync.py`)
+
+`MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which `rigsby listen` opens in the browser when a sync needs the user.
 
 ## `rigsby_client/voice/` (macOS push-to-talk: `rigsby listen`)
 
@@ -137,3 +143,4 @@ Pure logic.
 | `test_triggers.py` | AWS URL matching, one offer per visit plus cooldown, account hint, `extract_code`, custom triggers file. |
 | `test_voice.py` | Fn detector states, overlay approval, spoken answers, wake-word stripping, panel clamping and position, engine selection, WAV writing. |
 | `test_portal.py` | The hub's live state, the portal's HTTP API against a fake server backend (runs, screenshots, memory and its conflict check), commands reaching the listener, other websites and rebound hosts refused. |
+| `test_memory_repo.py` | New device gets the whole history, fast-forwards both ways, notes added on both devices merge with both parents, distant edits merge, a real conflict waits and resolves into a merge, editor saves checked against the base, hand edits committed, `combine_additions`. |

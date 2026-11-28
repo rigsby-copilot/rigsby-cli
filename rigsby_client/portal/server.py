@@ -9,8 +9,10 @@ and anything that changes state must come from the portal's own origin with a JS
     GET  /api/runs             run history, newest first
     GET  /api/runs/<id>        one run's task.json plus its screenshot names
     GET  /api/runs/<id>/<png>  a screenshot
-    GET  /api/memory           {"text", "path"}
-    PUT  /api/memory           {"text", "base"?}: 409 if the file no longer matches base
+    GET  /api/memory           {"text", "path", "conflict"}   (this laptop's memory repo)
+    PUT  /api/memory           {"text", "base"?}: 409 if the memory no longer matches base
+    GET  /api/memory/conflict  {"ours", "theirs", "base", "merged"} when a sync needs the user
+    POST /api/memory/resolve   {"text"}: commit the resolution as a merge of both histories
     POST /api/presence         {"focused"}: the portal tab is focused (hides the overlay)
     POST /api/buttons/<id>     press a button on the current panel
     POST /api/run              {"objective"}: start a run
@@ -32,6 +34,7 @@ from urllib.parse import unquote, urlparse
 
 from rigsby_core.channel import RemoteError
 from rigsby_core.connection import OperatorError
+from rigsby_client.memory_repo import MemoryConflict, MemoryRepoError
 from rigsby_client.portal.hub import Hub
 
 DEFAULT_PORT = 8766
@@ -50,15 +53,29 @@ npm install
 npm run build</pre><p>then reload this page. The API is already running.</p></body>"""
 
 
-class MemoryConflict(Exception):
-    """The memory file changed on the server since the editor loaded it."""
 
 
 class RemoteBackend:
-    """Run history and memory, fetched from the Rigsby server (they live where the agent runs)."""
+    """Run history from the Rigsby server (it lives where the agent runs); the memory from this laptop's
+    repo (memory_repo.py), shared with the other devices through the server after every change."""
 
-    def __init__(self, link):
+    def __init__(self, link, repo_factory=None):
+        from rigsby_client.memory_sync import open_repo
+
         self.link = link
+        def default_repo():
+            from rigsby_client.server_link import load_settings
+
+            settings = getattr(link, "settings", None) or load_settings()
+            return open_repo(settings.email if settings else "")
+
+        self.repo_factory = repo_factory or default_repo
+
+    def _synced(self) -> None:
+        from rigsby_client.memory_sync import announce
+
+        if self.link is not None:
+            threading.Thread(target=announce, args=(self.link,), daemon=True, name="rigsby-memory-sync").start()
 
     def list_runs(self) -> list[dict[str, Any]]:
         return self.link.request("runs.list", {"limit": MAX_RUNS})
@@ -73,17 +90,22 @@ class RemoteBackend:
         return crypto.unb64(found["data_b64"]) if found else None
 
     def memory(self) -> dict[str, Any]:
-        return self.link.request("memory.get")
+        repo = self.repo_factory()
+        return {"text": repo.read(), "path": str(repo.path / "memory.md"), "conflict": repo.pending_conflict() is not None}
 
     def write_memory(self, text: str, base: str | None) -> dict[str, Any]:
-        from rigsby_core.channel import RemoteError
+        self.repo_factory().save(text, base)
+        self._synced()
+        return self.memory()
 
-        try:
-            return self.link.request("memory.put", {"text": text, "base": base})
-        except RemoteError as e:
-            if e.kind == "conflict":
-                raise MemoryConflict(e.message) from e
-            raise
+    def memory_conflict(self) -> dict[str, Any] | None:
+        c = self.repo_factory().conflict()
+        return None if c is None else {"ours": c.ours, "theirs": c.theirs, "base": c.base, "merged": c.merged}
+
+    def resolve_memory(self, text: str) -> dict[str, Any]:
+        self.repo_factory().resolve(text)
+        self._synced()
+        return self.memory()
 
 
 class PortalServer:
@@ -199,6 +221,9 @@ def _make_handler(server: PortalServer):
                     return self._send(200, data, "image/png", {"Cache-Control": "max-age=86400"})
                 case ["memory"]:
                     return self._json(server.backend.memory())
+                case ["memory", "conflict"]:
+                    conflict = server.backend.memory_conflict()
+                    return self._json(conflict) if conflict else self._error(404, "no memory conflict")
             return self._error(404, "not found")
 
         do_HEAD = do_GET
@@ -214,6 +239,8 @@ def _make_handler(server: PortalServer):
                 self._write_checked(method)
             except (OperatorError, RemoteError) as e:
                 self._error(HTTPStatus.SERVICE_UNAVAILABLE, str(e))
+            except MemoryRepoError as e:
+                self._error(HTTPStatus.CONFLICT, str(e))
 
         def _write_checked(self, method: str) -> None:
             if not self._host_ok() or not self._origin_ok():
@@ -232,6 +259,11 @@ def _make_handler(server: PortalServer):
                     return self._json(server.backend.write_memory(text, base if isinstance(base, str) else None))
                 except MemoryConflict as e:
                     return self._json({"error": str(e), **server.backend.memory()}, 409)
+            if method == "POST" and parts == ["api", "memory", "resolve"]:
+                text = body.get("text")
+                if not isinstance(text, str):
+                    return self._error(400, "text must be a string")
+                return self._json(server.backend.resolve_memory(text))
             if method != "POST" or parts[:1] != ["api"]:
                 return self._error(404, "not found")
             hub = server.hub

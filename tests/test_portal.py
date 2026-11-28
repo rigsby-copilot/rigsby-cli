@@ -139,6 +139,15 @@ class FakeBackend:
     def memory(self):
         return {"text": self.text, "path": "~/.config/rigsby/memory.md"}
 
+    conflict = None
+
+    def memory_conflict(self):
+        return self.conflict
+
+    def resolve_memory(self, text):
+        self.text, self.conflict = text, None
+        return self.memory()
+
     def write_memory(self, text, base):
         if base is not None and base != self.text:
             raise MemoryConflict("The notes changed since you opened them.")
@@ -266,3 +275,13 @@ def test_hidden_panel_is_not_restored_when_portal_loses_focus():
     hub.presence(True)
     hub.presence(False)
     assert overlay.calls[-1] == ("hide",)
+
+
+def test_memory_conflict_is_shown_and_resolved_in_the_portal(server):
+    assert call(server, "GET", "/api/memory/conflict")[0] == 404
+    server.backend.conflict = {"ours": "- a\n", "theirs": "- b\n", "base": "", "merged": "<<<<<<< x\n- a\n"}
+    status, body = call(server, "GET", "/api/memory/conflict")
+    assert status == 200 and json.loads(body)["theirs"] == "- b\n"
+    assert call(server, "POST", "/api/memory/resolve", {"text": "- a and b\n"}, origin="https://evil.example")[0] == 403
+    status, body = call(server, "POST", "/api/memory/resolve", {"text": "- a and b\n"})
+    assert status == 200 and server.backend.text == "- a and b\n" and server.backend.conflict is None

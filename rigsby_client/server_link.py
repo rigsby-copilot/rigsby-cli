@@ -46,6 +46,7 @@ class ServerSettings:
     key_b64: str
     key_id: str
     paired_at: float
+    email: str = ""
 
     @property
     def key(self) -> bytes:
@@ -66,10 +67,10 @@ def load_settings() -> ServerSettings | None:
         return None
 
 
-def save_settings(url: str, key: bytes) -> Path:
+def save_settings(url: str, key: bytes, email: str = "") -> Path:
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    settings = ServerSettings(normalize_url(url), crypto.b64(key), crypto.key_id(key), time.time())
+    settings = ServerSettings(normalize_url(url), crypto.b64(key), crypto.key_id(key), time.time(), email)
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(asdict(settings), f, indent=2)
@@ -101,6 +102,24 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def enroll(url: str, email: str, ask_code, name: str | None = None) -> bytes:
+    """Signs this laptop in with an emailed code (rigsby_core/enroll.py); returns its new key."""
+    import platform
+
+    from rigsby_core.enroll import device_side
+
+    url = normalize_url(url)
+    try:
+        ws = ws_connect(url + "/ws/enroll", open_timeout=10, close_timeout=2)
+    except Exception as e:  # noqa: BLE001
+        raise ServerUnavailable(f"Cannot reach the Rigsby server at {url}: {e}") from e
+    try:
+        return device_side(ws, role="laptop", email=email, name=name or platform.node().split(".")[0] or "laptop",
+                           version=VERSION, ask_code=ask_code)
+    finally:
+        ws.close()
+
+
 class ServerLink:
     """One connection to the server. `keep_connected()` turns it into a self-healing link (for the
     long-running voice listener); otherwise a lost connection stays lost."""
@@ -116,6 +135,10 @@ class ServerLink:
         self.fallback_ui = None
         self.on_state: Callable[[bool, str], None] | None = None  # (connected, message)
         self.auto_reconnect = False
+        # Memory sync (memory_sync.py): this device's repo answers the server; a conflict calls this.
+        self.on_memory_conflict: Callable[[], None] | None = None
+        self.sync_on_connect = True
+        self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
 
     @classmethod
     def open(cls, settings: ServerSettings | None = None) -> "ServerLink":
@@ -139,14 +162,27 @@ class ServerLink:
             challenge = device_side(ws, "laptop", self.settings.key, VERSION)
         except HandshakeError as e:
             ws.close()
-            raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Pair again: rigsby connect") from e
+            raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Sign in again: rigsby connect") from e
+        from rigsby_client.memory_sync import MemoryHandlers, announce, open_repo
+
+        memory = MemoryHandlers(self.memory_repo_factory or (lambda: open_repo(self.settings.email)),
+                                on_conflict=self._memory_conflict)
         peer = Peer(ws, self.settings.key, challenge, sending="up", receiving="down",
-                    handlers={"ui.confirm": self._confirm, "ui.ask": self._ask},
+                    handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers()},
                     on_event=self._event, on_close=self._closed)
         with self._lock:
             self._peer = peer
         peer.start()
         self._state(True, f"Connected to {self.settings.url}")
+        if self.sync_on_connect:
+            threading.Thread(target=announce, args=(self,), daemon=True, name="rigsby-memory-sync").start()
+
+    def _memory_conflict(self) -> None:
+        if self.on_memory_conflict is not None:
+            self.on_memory_conflict()
+        else:
+            print("\nRigsby's memory changed on two devices in the same place. Resolve it with: rigsby memory resolve",
+                  flush=True)
 
     def keep_connected(self) -> None:
         """Reconnect in the background whenever the connection drops, with backoff."""
