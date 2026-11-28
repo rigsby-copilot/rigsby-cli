@@ -4,7 +4,6 @@ connects to it, starts runs, answers its approvals and questions, and sends phon
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import sys
 import time
@@ -60,23 +59,35 @@ def _phone() -> Phone:
 
 
 def cmd_connect(args: argparse.Namespace) -> int:
+    from rigsby_core.enroll import EnrollError
+    from rigsby_client.server_link import enroll
+
     existing = load_settings()
     url = normalize_url(args.url or (existing.url if existing else input("Rigsby server URL: ")))
-    print("On the server, run `rigsby-server pair laptop` and enter the code it shows.")
-    code = args.code or getpass.getpass("Pairing code: ")
+    email = args.email or input("Email: ").strip()
+
+    def ask_code(error: str | None) -> str:
+        if error:
+            print(error)
+        else:
+            print(f"If {email} can sign in to this server, a 6-digit code is on its way (from no-reply@rigsby.rahulbaradol.in).")
+        return input("Code: ")
+
     try:
-        key = crypto.derive_key(code)
-    except crypto.PairingCodeError as e:
-        print(e)
-        return 1
-    try:
+        key = enroll(url, email, ask_code, name=args.name)
         link = ServerLink.open(ServerSettings(url, crypto.b64(key), crypto.key_id(key), 0))
         status = link.request("status")
+    except EnrollError as e:
+        print(f"Not signed in: {e.message}")
+        return 1
     except ServerUnavailable as e:
         print(f"Could not connect: {e}")
         return 1
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return 130
     path = save_settings(url, key)
-    print(f"Connected to {url} (fingerprint {crypto.key_id(key)}). Saved to {path}.")
+    print(f"Signed in to {url} as {email} (this laptop's fingerprint {crypto.key_id(key)}). Saved to {path}.")
     print(f"Phone: {_phone_line(status)}")
     return 0
 
@@ -89,7 +100,7 @@ def cmd_disconnect(args: argparse.Namespace) -> int:
 def _phone_line(status: dict) -> str:
     phone = status.get("phone") or {}
     if not status.get("phone_paired"):
-        return "not paired (on the server: rigsby-server pair phone)"
+        return "not signed in (in Rigsby Operator: Sign in with email)"
     if not phone.get("connected"):
         return "paired, not connected (is the operator running on the phone, with the server URL set?)"
     return f"connected for {phone.get('connected_for_s', 0)}s (operator {phone.get('version') or '?'})"
@@ -275,9 +286,10 @@ def build_parser() -> argparse.ArgumentParser:
                                      description="Control your Android phone through your Rigsby server.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("connect", help="pair this laptop with a Rigsby server (code from `rigsby-server pair laptop`)")
-    p.add_argument("url", nargs="?", help="e.g. https://rigsby.example.com or 192.168.1.5:8770")
-    p.add_argument("--code", help="pairing code (prompted if omitted)")
+    p = sub.add_parser("connect", help="sign this laptop in to a Rigsby server with an emailed code")
+    p.add_argument("url", nargs="?", help="e.g. https://server.rigsby.rahulbaradol.in or 192.168.1.5:8770")
+    p.add_argument("--email", help="your email on the server's profile (prompted if omitted)")
+    p.add_argument("--name", help="a name for this laptop (default: its host name)")
     p.set_defaults(func=cmd_connect)
 
     sub.add_parser("disconnect", help="forget the Rigsby server").set_defaults(func=cmd_disconnect)

@@ -101,6 +101,24 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def enroll(url: str, email: str, ask_code, name: str | None = None) -> bytes:
+    """Signs this laptop in with an emailed code (rigsby_core/enroll.py); returns its new key."""
+    import platform
+
+    from rigsby_core.enroll import device_side
+
+    url = normalize_url(url)
+    try:
+        ws = ws_connect(url + "/ws/enroll", open_timeout=10, close_timeout=2)
+    except Exception as e:  # noqa: BLE001
+        raise ServerUnavailable(f"Cannot reach the Rigsby server at {url}: {e}") from e
+    try:
+        return device_side(ws, role="laptop", email=email, name=name or platform.node().split(".")[0] or "laptop",
+                           version=VERSION, ask_code=ask_code)
+    finally:
+        ws.close()
+
+
 class ServerLink:
     """One connection to the server. `keep_connected()` turns it into a self-healing link (for the
     long-running voice listener); otherwise a lost connection stays lost."""

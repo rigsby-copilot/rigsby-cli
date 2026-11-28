@@ -31,7 +31,7 @@ client/
 
 | Command | Function | What it does |
 |---|---|---|
-| `connect [url] [--code]` | `cmd_connect` | Derives the key from the code shown by `rigsby-server pair laptop`, connects (mutual proof), and saves `server.json`. |
+| `connect [url] [--email] [--name]` | `cmd_connect` | Signs in with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), and saves `server.json`. |
 | `disconnect` | `cmd_disconnect` | Deletes `server.json`. |
 | `status` | `cmd_status` | Server, phone connection, connectors, current run; then device, screen, accessibility and lock state. |
 | `unlock` | `cmd_unlock` | Unlocks with the saved pattern after the user confirms. |
