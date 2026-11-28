@@ -4,7 +4,7 @@ Listens on 127.0.0.1 only. Requests must name the portal's own host (stops DNS r
 and anything that changes state must come from the portal's own origin with a JSON body
 (stops other websites from driving Rigsby through your browser).
 
-    GET  /api/state            live state (see Hub); {"live": false} without `rigsby listen`
+    GET  /api/state            live state (see Hub); {"live": false} without the background process
     GET  /api/events           the same, as Server-Sent Events on every change
     GET  /api/runs             run history, newest first
     GET  /api/runs/<id>        one run's task.json plus its screenshot names
@@ -268,7 +268,7 @@ def _make_handler(server: PortalServer):
                 return self._error(404, "not found")
             hub = server.hub
             if hub is None:
-                return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "rigsby listen is not running")
+                return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "Rigsby is not running (rigsby start)")
             match parts[1:]:
                 case ["presence"]:
                     hub.presence(bool(body.get("focused")))

@@ -1,5 +1,6 @@
-"""`rigsby`: the laptop client. The agent runs on the Rigsby server (`rigsby-server`); this
-connects to it, starts runs, answers its approvals and questions, and sends phone commands through it."""
+"""`rigsby`: the laptop client. The agent runs on the Rigsby server (`rigsby-server`, its URL fixed when the
+client is built); `rigsby setup` signs this laptop in once, `rigsby start` runs Rigsby in the background
+(daemon.py), and the other commands start runs and send phone commands through the server."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from rigsby_core.models.decision import Decision
 from rigsby_core import crypto
 from rigsby_core.connection import CommandError, OperatorError
 from rigsby_core.phone import Phone
-from rigsby_client.server_link import (RemotePhoneConnection, ServerLink, ServerSettings, ServerUnavailable, forget_settings, load_settings, normalize_url, remote_run, save_settings)
+from rigsby_client.server_link import (RemotePhoneConnection, ServerLink, ServerSettings, ServerUnavailable,
+                                       forget_settings, load_settings, remote_run, save_settings)
 from rigsby_core.models.task import Step, TaskStatus
 
 
@@ -51,32 +53,54 @@ class ConsoleUI:
 
 
 def _link() -> ServerLink:
-    return ServerLink.open()
+    return ServerLink.open(sync=False)
 
 
 def _phone() -> Phone:
     return Phone(RemotePhoneConnection(_link()))
 
 
-def cmd_connect(args: argparse.Namespace) -> int:
+def _span(seconds: float) -> str:
+    s = max(0, int(seconds))
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if s >= size:
+            n = s // size
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return f"{s} s"
+
+
+def _ago(t: float | None) -> str:
+    if t is None:
+        return "never"
+    return "just now" if time.time() - t < 60 else f"{_span(time.time() - t)} ago"
+
+
+def cmd_setup(args: argparse.Namespace) -> int:
+    """Signs this laptop in to the Rigsby server once: an emailed code, then the key is kept here."""
     from rigsby_core.enroll import EnrollError
-    from rigsby_client.server_link import enroll
+    from rigsby_client import daemon
+    from rigsby_client.server_link import display_url, enroll, server_url
 
+    url = server_url()
     existing = load_settings()
-    url = normalize_url(args.url or (existing.url if existing else input("Rigsby server URL: ")))
-    email = args.email or input("Email: ").strip()
-
-    def ask_code(error: str | None) -> str:
-        if error:
-            print(error)
-        else:
-            print(f"If {email} can sign in to this server, a 6-digit code is on its way (from no-reply@rigsby.rahulbaradol.in).")
-        return input("Code: ")
-
     try:
+        if existing is not None and not args.email:
+            print(f"Already set up as {existing.email or '?'} on {display_url(existing.url)}.")
+            if input("Sign in again? [y/N] ").strip().lower() not in ("y", "yes"):
+                return 0
+        email = (args.email or input("Email: ")).strip()
+
+        def ask_code(error: str | None) -> str:
+            if error:
+                print(error)
+            else:
+                print(f"If {email} can use this server, a 6-digit code is on its way (from no-reply@rigsby.rahulbaradol.in).")
+            return input("Code: ")
+
         key = enroll(url, email, ask_code, name=args.name)
-        link = ServerLink.open(ServerSettings(url, crypto.b64(key), crypto.key_id(key), 0))
+        link = ServerLink.open(ServerSettings(url, crypto.b64(key), crypto.key_id(key), 0), sync=False)
         status = link.request("status")
+        link.close()
     except EnrollError as e:
         print(f"Not signed in: {e.message}")
         return 1
@@ -86,35 +110,149 @@ def cmd_connect(args: argparse.Namespace) -> int:
     except (KeyboardInterrupt, EOFError):
         print()
         return 130
-    path = save_settings(url, key, email.strip().lower())
-    print(f"Signed in to {url} as {email} (this laptop's fingerprint {crypto.key_id(key)}). Saved to {path}.")
+    save_settings(url, key, email.lower())
+    print(f"Signed in to {display_url(url)} as {email.lower()} (this laptop's fingerprint {crypto.key_id(key)}).")
     print(f"Phone: {_phone_line(status)}")
+    state = daemon.running()
+    if state is not None:
+        daemon.stop()
+        pid, message = daemon.spawn(list(state.get("args") or []))
+        print("Restarted Rigsby in the background with the new sign-in." if pid else message)
+    else:
+        print("Start Rigsby in the background: rigsby start")
     return 0
 
 
-def cmd_disconnect(args: argparse.Namespace) -> int:
-    print("Forgot the Rigsby server." if forget_settings() else "Not connected to a Rigsby server.")
+def cmd_signout(args: argparse.Namespace) -> int:
+    from rigsby_client import daemon
+
+    if daemon.stop():
+        print("Stopped Rigsby.")
+    print("Signed this laptop out (its key is deleted)." if forget_settings() else "This laptop is not signed in.")
+    return 0
+
+
+def _start_options(args: argparse.Namespace) -> list[str]:
+    """The `rigsby start` options, for the background process (and restarts)."""
+    out = ["--stt", args.stt, "--locale", args.locale, "--whisper-model", args.whisper_model,
+           "--max-steps", str(args.max_steps), "--portal-port", str(args.portal_port)]
+    if args.model:
+        out += ["--model", args.model]
+    for flag in ("no_watch", "no_portal", "no_voice"):
+        if getattr(args, flag):
+            out.append("--" + flag.replace("_", "-"))
+    return out
+
+
+def cmd_start(args: argparse.Namespace) -> int:
+    from rigsby_client import daemon
+
+    if args.reset_position:
+        from rigsby_client.voice.overlay import _position_file
+
+        _position_file().unlink(missing_ok=True)
+        print("The panel will appear at the right edge again.")
+    if args.foreground:
+        return _run_foreground(args)
+    if load_settings() is None:
+        print("This laptop is not set up yet. Run: rigsby setup")
+        return 1
+    if (state := daemon.running()) is not None:
+        print(f"Rigsby is already running (pid {state['pid']}, since {_ago(state.get('started_at'))}). "
+              "Restart it: rigsby stop, then rigsby start")
+        return 0
+    pid, message = daemon.spawn(_start_options(args))
+    if pid is None:
+        print(message)
+        return 1
+    print(f"Rigsby is running in the background (pid {pid}): {message}.")
+    print(f"Log: {daemon.log_path()}   Stop it: rigsby stop   Check it: rigsby status")
+    return 0
+
+
+def _run_foreground(args: argparse.Namespace) -> int:
+    from rigsby_client import daemon
+
+    portal_port = None if args.no_portal else args.portal_port
+    listener = None
+    if not args.no_voice and sys.platform == "darwin":
+        try:
+            from rigsby_client.voice.listener import Listener
+
+            listener = Listener
+        except ImportError as e:
+            print(f"Voice is off: it needs the voice extras (python3 install.py client). ({e})", flush=True)
+    heartbeat = daemon.Heartbeat("voice" if listener else "background", _start_options(args))
+    try:
+        if listener is None:
+            return daemon.run_headless(heartbeat, portal_port)
+        return listener(whisper_model=args.whisper_model, claude_model=args.model, max_steps=args.max_steps,
+                        stt=args.stt, locale=args.locale, watch_browser=not args.no_watch,
+                        portal_port=portal_port, heartbeat=heartbeat).run()
+    finally:
+        heartbeat.close()
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    from rigsby_client import daemon
+
+    print("Stopped Rigsby." if daemon.stop() else "Rigsby is not running.")
     return 0
 
 
 def _phone_line(status: dict) -> str:
     phone = status.get("phone") or {}
     if not status.get("phone_paired"):
-        return "not signed in (in Rigsby Operator: Sign in with email)"
+        return "not signed in (in the Rigsby app: Sign in with email)"
     if not phone.get("connected"):
-        return "paired, not connected (is the operator running on the phone, with the server URL set?)"
-    return f"connected for {phone.get('connected_for_s', 0)}s (operator {phone.get('version') or '?'})"
+        return "signed in, not connected (start Rigsby in the app on the phone)"
+    return f"connected for {_span(phone.get('connected_for_s', 0))} (app {phone.get('version') or '?'})"
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from rigsby_client import daemon
+    from rigsby_client.memory_repo import MemoryRepoError
+    from rigsby_client.server_link import display_url
+
+    state = daemon.running()
+    if state is None:
+        print("Rigsby:  not running (rigsby start)")
+    else:
+        conn = "connected to the server" if state.get("connected") else f"not connected: {state.get('message')}"
+        mode = "push-to-talk on" if state.get("mode") == "voice" else "no voice"
+        print(f"Rigsby:  running since {_ago(state.get('started_at'))} (pid {state['pid']}, {mode}), {conn}")
+        if state.get("portal"):
+            print(f"Portal:  {state['portal']}")
     settings = load_settings()
     if settings is None:
-        print("Not connected to a Rigsby server. Run: rigsby connect <url>")
+        print("Account: not set up (rigsby setup)")
+    else:
+        print(f"Account: {settings.email or '?'} on {display_url(settings.url)} (this laptop's fingerprint {settings.key_id})")
+    try:
+        repo = _memory_repo()
+        n = len(repo.notes())
+        line = f"{n} note{'' if n == 1 else 's'}, changed {_ago(repo.last_changed())}, synced {_ago(repo.last_synced())}"
+        if repo.pending_conflict():
+            line += "; CONFLICT between devices (rigsby memory resolve)"
+        print(f"Memory:  {line}")
+    except MemoryRepoError as e:
+        print(f"Memory:  {e}")
+    if settings is None:
+        return 0 if state else 1
+    try:
+        link = ServerLink.open(settings, sync=False)
+    except ServerUnavailable as e:
+        print(f"Server:  {e}")
         return 1
-    link = ServerLink.open(settings)
+    try:
+        return _server_status(link)
+    finally:
+        link.close()
+
+
+def _server_status(link: ServerLink) -> int:
     status = link.request("status")
-    print(f"Server: {settings.url} (this laptop's fingerprint {settings.key_id})")
-    print(f"Phone:  {_phone_line(status)}")
+    print(f"Phone:   {_phone_line(status)}")
     on = [name for name, enabled in (status.get("connectors") or {}).items() if enabled]
     print(f"Connectors on the server: {', '.join(on) or 'none'}")
     if status.get("run"):
@@ -123,8 +261,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         return 0
     phone = Phone(RemotePhoneConnection(link))
     info = phone.device_info()
-    print(f"Device: {info.manufacturer} {info.model}, Android {info.android_version} (API {info.sdk_int})")
-    print(f"Screen: {info.width}x{info.height} @ {info.density_dpi}dpi, rotation {info.rotation}")
+    print(f"Device:  {info.manufacturer} {info.model}, Android {info.android_version} (API {info.sdk_int})")
+    print(f"Screen:  {info.width}x{info.height} @ {info.density_dpi}dpi, rotation {info.rotation}")
     print(f"Accessibility service: {'connected' if info.accessibility_connected else 'NOT connected'}")
     print(f"Screenshots: {'supported' if info.screenshot_supported else 'not supported (needs Android 11+)'}")
     try:
@@ -243,38 +381,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if task.status == TaskStatus.COMPLETED else 1
 
 
-def cmd_listen(args: argparse.Namespace) -> int:
-    try:
-        from rigsby_client.voice.listener import Listener
-    except ImportError as e:
-        print(f"Voice mode needs extra packages (macOS only): run `uv sync --extra voice`. ({e})")
-        return 1
-    if args.reset_position:
-        from rigsby_client.voice.overlay import _position_file
-
-        _position_file().unlink(missing_ok=True)
-        print("The panel will appear at the right edge again.")
-    return Listener(whisper_model=args.whisper_model, claude_model=args.model, max_steps=args.max_steps,
-                    stt=args.stt, locale=args.locale, watch_browser=not args.no_watch,
-                    portal_port=None if args.no_portal else args.portal_port).run()
-
-
-def cmd_portal(args: argparse.Namespace) -> int:
-    from rigsby_client.portal.server import PortalServer
-
-    from rigsby_client.portal.server import RemoteBackend
-
-    link = ServerLink.open()
-    link.keep_connected()
-    server = PortalServer(None, port=args.port, backend=RemoteBackend(link))
-    print(f"Portal (history and memory only; start `rigsby listen` for live status): {server.url}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    return 0
-
-
 def _memory_repo():
     from rigsby_client.memory_sync import open_repo
 
@@ -382,17 +488,34 @@ def _resolve_memory(repo) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="rigsby",
-                                     description="Control your Android phone through your Rigsby server.")
+                                     description="Rigsby on this laptop. First: rigsby setup, then rigsby start.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("connect", help="sign this laptop in to a Rigsby server with an emailed code")
-    p.add_argument("url", nargs="?", help="e.g. https://server.rigsby.rahulbaradol.in or 192.168.1.5:8770")
+    p = sub.add_parser("setup", help="sign this laptop in to your Rigsby server (an emailed code), once")
     p.add_argument("--email", help="your email on the server's profile (prompted if omitted)")
     p.add_argument("--name", help="a name for this laptop (default: its host name)")
-    p.set_defaults(func=cmd_connect)
+    p.set_defaults(func=cmd_setup)
+    sub.add_parser("signout", help="stop Rigsby and delete this laptop's key").set_defaults(func=cmd_signout)
 
-    sub.add_parser("disconnect", help="forget the Rigsby server").set_defaults(func=cmd_disconnect)
-    sub.add_parser("status", help="server, phone and device state").set_defaults(func=cmd_status)
+    p = sub.add_parser("start", help="run Rigsby in the background: server connection, memory sync, portal, push-to-talk")
+    p.add_argument("--foreground", action="store_true", help="run in this terminal instead (Ctrl-C stops it)")
+    p.add_argument("--no-voice", action="store_true", help="no push-to-talk (only the connection, memory and portal)")
+    p.add_argument("--stt", choices=["auto", "apple", "whisper"], default="auto",
+                   help="speech-to-text: Apple's on-device recognizer, or Whisper (default: Apple when available)")
+    p.add_argument("--locale", default="en-US", help="language for Apple speech recognition, e.g. en-IN")
+    p.add_argument("--whisper-model", default="base.en",
+                   help="faster-whisper model: tiny.en, base.en, small.en, ... (--stt whisper)")
+    p.add_argument("--model", help="Claude model alias or id for the Claude Code CLI (default: sonnet)")
+    p.add_argument("--max-steps", type=int, default=25)
+    p.add_argument("--reset-position", action="store_true", help="put the panel back at the right edge")
+    p.add_argument("--no-watch", action="store_true",
+                   help="don't watch the browser for pages Rigsby can help with")
+    p.add_argument("--portal-port", type=int, default=8766, help="port for the portal at http://localhost:<port>")
+    p.add_argument("--no-portal", action="store_true", help="don't serve the portal")
+    p.set_defaults(func=cmd_start)
+    sub.add_parser("stop", help="stop Rigsby in the background").set_defaults(func=cmd_stop)
+    sub.add_parser("status", help="is Rigsby running, your account, memory, server and phone").set_defaults(
+        func=cmd_status)
 
     p = sub.add_parser("screenshot", help="save the phone's current screen")
     p.add_argument("-o", "--output")
@@ -439,25 +562,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--always-screenshot", action="store_true",
                    help="send a screenshot every step instead of only when the model asks for one")
     p.set_defaults(func=cmd_run)
-
-    p = sub.add_parser("listen", help="run in the background: hold fn, speak a command, release to run it")
-    p.add_argument("--stt", choices=["auto", "apple", "whisper"], default="auto",
-                   help="speech-to-text engine: Apple on-device (default on macOS 26+) or Whisper")
-    p.add_argument("--locale", default="en-US", help="language for Apple speech recognition, e.g. en-IN")
-    p.add_argument("--whisper-model", default="base.en",
-                   help="Whisper model if used: tiny.en, base.en (default), small.en (more accurate), ...")
-    p.add_argument("--model", help="Claude model alias or id for the Claude Code CLI (default: sonnet)")
-    p.add_argument("--max-steps", type=int, default=25)
-    p.add_argument("--reset-position", action="store_true", help="put the panel back at the right edge")
-    p.add_argument("--no-watch", action="store_true",
-                   help="don't watch the browser for sign-in pages (e.g. AWS) to offer help")
-    p.add_argument("--portal-port", type=int, default=8766, help="port for the portal at http://localhost:<port>")
-    p.add_argument("--no-portal", action="store_true", help="don't serve the portal")
-    p.set_defaults(func=cmd_listen)
-
-    p = sub.add_parser("portal", help="serve the portal (history, memory) without `rigsby listen`")
-    p.add_argument("--port", type=int, default=8766)
-    p.set_defaults(func=cmd_portal)
 
     p = sub.add_parser("memory", help="the notes Rigsby keeps (on this laptop, synced with your other devices)")
     msub = p.add_subparsers(dest="action")

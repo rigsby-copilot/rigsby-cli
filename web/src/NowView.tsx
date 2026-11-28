@@ -9,7 +9,7 @@ export function NowView({ state }: { state: LiveState | null }) {
       <div className="empty">
         <h2>Rigsby isn't listening</h2>
         <p>
-          Start it with <code>rigsby listen</code> to see what it's doing here.
+          Start it with <code>rigsby start</code> to see what it's doing here.
           History and memory still work.
         </p>
       </div>

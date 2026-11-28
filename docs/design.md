@@ -15,11 +15,12 @@ client/
 ├── pyproject.toml
 ├── rigsby_client/
 │   ├── cli.py              # `rigsby`: commands + ConsoleUI
+│   ├── daemon.py           # `rigsby start | stop | status`: the background process and its state file
 │   ├── server_link.py      # the connection to the server: remote runs, phone commands via the server
 │   ├── memory_repo.py      # this laptop's memory: a git repo of memory.md (commits, bundles, merges)
 │   ├── memory_sync.py      # answers the server's memory and sync requests
 │   ├── portal/             # the portal's local web server (data from the server)
-│   ├── voice/              # `rigsby listen`: push-to-talk on macOS
+│   ├── voice/              # push-to-talk on macOS (run by `rigsby start`)
 │   └── watch/              # watches the browser for helpful moments
 ├── web/                    # the portal's React source
 └── tests/
@@ -33,23 +34,24 @@ client/
 
 | Command | Function | What it does |
 |---|---|---|
-| `connect [url] [--email] [--name]` | `cmd_connect` | Signs in with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), and saves `server.json`. |
-| `disconnect` | `cmd_disconnect` | Deletes `server.json`. |
-| `status` | `cmd_status` | Server, phone connection, connectors, current run; then device, screen, accessibility and lock state. |
+| `setup [--email] [--name]` | `cmd_setup` | Once: signs in to the built-in server (`server_url()`) with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), saves `server.json`; restarts the background process if it runs. |
+| `signout` | `cmd_signout` | Stops the background process and deletes `server.json`. |
+| `start [--foreground --no-voice ...]` | `cmd_start` | Spawns `python -m rigsby_client start --foreground` detached (`daemon.spawn`); in the foreground it runs the voice `Listener` (macOS with the voice extras) or `daemon.run_headless` (connection, memory sync, portal), each updating a `daemon.Heartbeat`. |
+| `stop` | `cmd_stop` | SIGTERM to the background process (SIGKILL after 10 s). |
+| `status` | `cmd_status` | Background process (running since, connected, portal), account, memory (notes, last change, last sync, conflict); then the server: phone, connectors, current run, device, screen, accessibility and lock state. |
 | `unlock` | `cmd_unlock` | Unlocks with the saved pattern after the user confirms. |
 | `screenshot [-o]`, `tree [--json]`, `apps [filter]`, `launch <app>` | | Phone commands through the server. |
 | `tap`, `swipe`, `back`, `home`, `type [--submit]` | `cmd_input` | One raw input through the server. |
 | `run <objective> [--max-steps --model --dry-run --always-screenshot]` | `cmd_run` | Runs the objective on the server; Ctrl-C sends `run.cancel`. |
-| `listen [...]` | `cmd_listen` | Voice mode (imports `voice` lazily). |
-| `portal [--port]` | `cmd_portal` | The portal on its own, with history and memory from the server. |
-| `memory` | `cmd_memory` | Prints the server's notes. |
+| `memory [list add forget edit path log sync resolve]` | `cmd_memory` | This laptop's memory repo, synced after each change. |
 
 - `main()` maps `ServerUnavailable`, `CommandError`, `OperatorError` and `KeyboardInterrupt` (exit code 130) to friendly messages.
 
 
 ## `rigsby_client/server_link.py`
+- `server_url()`: the server, fixed at build time (`hatch_build.py` writes `RIGSBY_SERVER_URL`, from the environment or the repository's `.env`, into `_build.py`; default `https://server.rigsby.rahulbaradol.in`); `RIGSBY_SERVER_URL` at run time overrides it.
 - `ServerSettings` in `config_dir()/server.json` (mode `0600`): URL and the laptop's key. `normalize_url` turns `https://host` into `wss://host`, a bare `host:port` into `ws://`.
-- `ServerLink.open()` connects and authenticates; `keep_connected()` reconnects with backoff (1–30 s) for the voice listener and portal. `fallback_ui` answers approvals when no run started here is active.
+- `ServerLink.open(sync=…)` connects and authenticates (short commands pass `sync=False`: the background process syncs memory). A laptop may hold several connections at once; `keep_connected()` reconnects with backoff (1–30 s) for the voice listener and portal. `fallback_ui` answers approvals when no run started here is active.
 - `remote_run(link, objective, ui, cancel=…, spoken=…, selected_text=…, source=…, previous=…)` starts the run, routes its events and questions to `ui`, sends `run.cancel` when `cancel` is set, polls `run.status` to catch an end missed while disconnected, and returns the `Task`.
 - `RemotePhoneConnection` sends `phone.call` and turns the server's errors back into `CommandError` / `OperatorUnreachable` / `OperatorAuthError`.
 
@@ -58,16 +60,16 @@ client/
 
 ## Memory (`memory_repo.py`, `memory_sync.py`)
 
-`MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which `rigsby listen` opens in the browser when a sync needs the user.
+`MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which the background process (`rigsby start`) opens in the browser when a sync needs the user. `last_changed()` and `last_synced()` (marked on every `sync.state`/`sync.apply`) feed `rigsby status`.
 
-## `rigsby_client/voice/` (macOS push-to-talk: `rigsby listen`)
+## `rigsby_client/voice/` (macOS push-to-talk, run by `rigsby start`)
 
 ### `__init__.py`
 A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 
 ### `listener.py`
 `Listener` is the background app.
-- `run()` loads `server.json` (or explains `rigsby connect`), opens a self-healing `ServerLink`, sets up NSApplication as an accessory (no Dock icon), creates the `Overlay`, checks Accessibility trust, loads the speech model in a background thread, installs the Fn monitor, starts the browser watcher and runs the Cocoa event loop. A 0.25 s tick keeps Ctrl-C responsive.
+- `run()` loads `server.json` (or explains `rigsby setup`), opens a self-healing `ServerLink`, sets up NSApplication as an accessory (no Dock icon), creates the `Overlay`, checks Accessibility trust, loads the speech model in a background thread, installs the Fn monitor, starts the browser watcher and runs the Cocoa event loop. A 0.25 s tick keeps Ctrl-C responsive.
 - `_on_signal()`: the first Ctrl-C cancels the run, stops recording, hides the overlay and exits with 130. A second Ctrl-C forces an exit.
 - `_load_model()` falls back from Apple speech to Whisper unless `--stt apple` was given.
 - Push-to-talk: `_on_hold_start` (mic on, "Tink" sound, level meter in `_tick_level`), `_on_hold_end` (transcribe in a thread, then `clean_command`), `_on_hold_cancel`, and `_handle_text` (sends an answer to a pending `ask`, or starts a run).

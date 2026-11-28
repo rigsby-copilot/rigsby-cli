@@ -1,8 +1,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// The app is served by `rigsby listen` (client/rigsby_client/portal/server.py) from the build below.
-// `npm run dev` proxies the API to a running `rigsby listen`.
+// The app is served by `rigsby start` (client/rigsby_client/portal/server.py) from the build below.
+// `npm run dev` proxies the API to a running `rigsby start`.
 const API = "http://localhost:8766";
 
 export default defineConfig({

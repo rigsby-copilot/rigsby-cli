@@ -8,7 +8,8 @@ The laptop dials out to the server (wss://…/ws/laptop), proves it holds its pa
 * `RemotePhoneConnection` sends phone commands through the server, so `Phone` and the CLI's phone
   commands work unchanged.
 
-Settings (server URL and the laptop's pairing key) live in config_dir()/server.json, mode 0600.
+The server's URL is fixed when the client is built (`server_url()`); `rigsby setup` signs this laptop
+in there once and keeps its key in config_dir()/server.json (mode 0600), so later commands just work.
 """
 
 from __future__ import annotations
@@ -34,6 +35,26 @@ from rigsby_core.connection import CommandError, OperatorAuthError, OperatorErro
 VERSION = "0.2.0"
 MAX_MESSAGE = 32 * 1024 * 1024
 STATUS_POLL_SECONDS = 5.0
+
+
+DEFAULT_SERVER_URL = "https://server.rigsby.rahulbaradol.in"
+
+
+def server_url() -> str:
+    """The Rigsby server this client talks to: set at build time from RIGSBY_SERVER_URL (client/hatch_build.py
+    writes it into rigsby_client/_build.py). RIGSBY_SERVER_URL in the environment overrides it, for development."""
+    url = os.environ.get("RIGSBY_SERVER_URL", "").strip()
+    if not url:
+        try:
+            from rigsby_client._build import SERVER_URL as url  # type: ignore[no-redef]
+        except ImportError:
+            url = DEFAULT_SERVER_URL
+    return normalize_url(url or DEFAULT_SERVER_URL)
+
+
+def display_url(url: str) -> str:
+    """wss://host -> https://host, for people."""
+    return "https://" + url[6:] if url.startswith("wss://") else "http://" + url[5:] if url.startswith("ws://") else url
 
 
 class ServerUnavailable(OperatorError):
@@ -102,13 +123,13 @@ def normalize_url(url: str) -> str:
     return url
 
 
-def enroll(url: str, email: str, ask_code, name: str | None = None) -> bytes:
+def enroll(url: str | None, email: str, ask_code, name: str | None = None) -> bytes:
     """Signs this laptop in with an emailed code (rigsby_core/enroll.py); returns its new key."""
     import platform
 
     from rigsby_core.enroll import device_side
 
-    url = normalize_url(url)
+    url = normalize_url(url or server_url())
     try:
         ws = ws_connect(url + "/ws/enroll", open_timeout=10, close_timeout=2)
     except Exception as e:  # noqa: BLE001
@@ -141,11 +162,13 @@ class ServerLink:
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
 
     @classmethod
-    def open(cls, settings: ServerSettings | None = None) -> "ServerLink":
+    def open(cls, settings: ServerSettings | None = None, sync: bool = True) -> "ServerLink":
+        """Connects now. `sync=False` for short commands: the background process (`rigsby start`) syncs memory."""
         settings = settings or load_settings()
         if settings is None:
-            raise ServerUnavailable("This laptop is not connected to a Rigsby server. Run: rigsby connect <url>")
+            raise ServerUnavailable("This laptop is not set up yet. Run: rigsby setup")
         link = cls(settings)
+        link.sync_on_connect = sync
         link.connect()
         return link
 
@@ -162,7 +185,7 @@ class ServerLink:
             challenge = device_side(ws, "laptop", self.settings.key, VERSION)
         except HandshakeError as e:
             ws.close()
-            raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Sign in again: rigsby connect") from e
+            raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Sign in again: rigsby setup") from e
         from rigsby_client.memory_sync import MemoryHandlers, announce, open_repo
 
         memory = MemoryHandlers(self.memory_repo_factory or (lambda: open_repo(self.settings.email)),
