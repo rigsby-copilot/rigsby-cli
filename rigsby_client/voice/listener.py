@@ -1,4 +1,4 @@
-"""`rigsby listen`: a background push-to-talk listener.
+"""Push-to-talk, run by `rigsby start` (client/rigsby_client/daemon.py) on macOS.
 
 Hold Fn → overlay shows "Listening" and the mic records. Release → speech is transcribed on
 this Mac → the command runs on the Rigsby server, like `rigsby run`, with progress, approvals
@@ -44,7 +44,8 @@ FN_RELEASE_TICKS = 2
 class Listener:
     def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
                  stt: str = "auto", locale: str = "en-US", watch_browser: bool = True,
-                 portal_port: int | None = PORTAL_PORT):
+                 portal_port: int | None = PORTAL_PORT, heartbeat=None):
+        self.heartbeat = heartbeat  # daemon.Heartbeat: what `rigsby status` shows
         self.stt = stt
         self.whisper_model = whisper_model
         self.transcriber = make_transcriber(stt, whisper_model, locale)
@@ -66,10 +67,16 @@ class Listener:
     def run(self) -> int:
         settings = load_settings()
         if settings is None:
-            print("Not connected to a Rigsby server. Run: rigsby connect <url>")
+            print("This laptop is not set up yet. Run: rigsby setup")
             return 1
         self.link = ServerLink(settings)
-        self.link.on_state = lambda connected, message: print(("· " if connected else "! ") + message)
+
+        def on_state(connected: bool, message: str) -> None:
+            print(("· " if connected else "! ") + message)
+            if self.heartbeat is not None:
+                self.heartbeat.update(connected=connected, message=message)
+
+        self.link.on_state = on_state
         self.link.keep_connected()
         # Show progress immediately even when output is piped or redirected to a log file.
         if hasattr(sys.stdout, "reconfigure"):
@@ -83,7 +90,7 @@ class Listener:
             print(
                 "Rigsby needs Accessibility access to notice the Fn key.\n"
                 "  System Settings → Privacy & Security → Accessibility → enable your terminal app,\n"
-                "  then quit and re-run `rigsby listen`."
+                "  then run `rigsby stop` and `rigsby start`."
             )
         print(f"Loading speech model ({self.transcriber.model_name})…")
         threading.Thread(target=self._load_model, daemon=True).start()
@@ -98,7 +105,9 @@ class Listener:
         self._monitor = install_fn_monitor(self.detector)
         if self.watch_browser:
             self._start_browser_watch()
-        print("Rigsby is listening. Hold fn and speak; release to run. Ctrl-C to quit.")
+        print("Rigsby is listening. Hold fn and speak; release to run.")
+        if self.heartbeat is not None:
+            self.heartbeat.update(message="Listening (hold fn)")
         signal.signal(signal.SIGINT, self._on_signal)
         signal.signal(signal.SIGTERM, self._on_signal)
         self._keep_python_awake()
@@ -120,6 +129,8 @@ class Listener:
             return
         server.start()
         print(f"Portal: {server.url}")
+        if self.heartbeat is not None:
+            self.heartbeat.update(portal=server.url)
         if self.link is not None:
             # A sync that needs the user opens the conflict editor here, served by this laptop.
             def open_resolver(url=f"{server.url}/#/memory"):
@@ -151,6 +162,8 @@ class Listener:
         # Everything that matters is stopped; exit with the conventional Ctrl-C status.
         # (Stopping the Cocoa event loop instead would exit with 0 from inside AppKit.)
         sys.stdout.flush()
+        if self.heartbeat is not None:
+            self.heartbeat.close()
         os._exit(130)
 
     def _load_model(self) -> None:

@@ -62,7 +62,10 @@ class MemoryHandlers:
             raise RemoteError("memory", str(e)) from e
 
     def state(self, p: dict[str, Any]) -> dict[str, Any]:
-        return self._repo().state()
+        repo = self._repo()
+        state = repo.state()
+        repo.mark_synced()  # the server compares every device's state when it syncs
+        return state
 
     def bundle(self, p: dict[str, Any]) -> dict[str, Any]:
         data = self._repo().bundle([str(c) for c in p.get("exclude") or []])
@@ -70,7 +73,9 @@ class MemoryHandlers:
 
     def apply(self, p: dict[str, Any]) -> dict[str, Any]:
         try:
-            status = self._repo().apply(crypto.unb64(str(p.get("bundle", ""))))
+            repo = self._repo()
+            status = repo.apply(crypto.unb64(str(p.get("bundle", ""))))
+            repo.mark_synced()
         except (ValueError, MemoryRepoError) as e:
             raise RemoteError("memory", str(e)) from e
         if status == "conflict" and self.on_conflict is not None:

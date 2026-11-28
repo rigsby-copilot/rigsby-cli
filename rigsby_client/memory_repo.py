@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -23,6 +24,7 @@ FILE = "memory.md"
 BRANCH = "main"
 PEER_REF = "refs/rigsby/peer"          # the last history received from a peer
 CONFLICT_MARK = "rigsby-conflict"      # in .git: the peer commit whose merge conflicted
+SYNCED_MARK = "rigsby-synced"          # in .git: when the server last synced this repo (for `rigsby status`)
 
 
 class MemoryRepoError(Exception):
@@ -131,6 +133,22 @@ class MemoryRepo:
 
     def notes(self) -> list[str]:
         return notes.notes(self.read())
+
+    def last_changed(self) -> float | None:
+        """When the memory last changed (its newest commit), as a Unix time; None before the first note."""
+        if self.head() is None:
+            return None
+        return float(self._out("log", "-1", "--format=%ct"))
+
+    def mark_synced(self) -> None:
+        if self._git_dir().exists():
+            (self._git_dir() / SYNCED_MARK).write_text(str(time.time()))
+
+    def last_synced(self) -> float | None:
+        try:
+            return float((self._git_dir() / SYNCED_MARK).read_text())
+        except (OSError, ValueError):
+            return None
 
     # --- changing ------------------------------------------------------------------------------
 

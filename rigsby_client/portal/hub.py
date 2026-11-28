@@ -1,4 +1,4 @@
-"""Live state shared between `rigsby listen` and the portal.
+"""Live state shared between the voice listener (`rigsby start`) and the portal.
 
 `Hub` holds what Rigsby is doing right now (phase, the panel it shows, the current run) and
 lets portal clients wait for changes. `MirrorSurface` sits in front of the overlay: every

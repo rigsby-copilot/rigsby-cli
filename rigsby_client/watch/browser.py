@@ -77,7 +77,7 @@ class BrowserWatcher:
                 self._denied.add(bundle)
                 self.log(
                     f"Rigsby can't read {bundle}'s URL. Allow it in System Settings → Privacy & Security → "
-                    "Automation (your terminal app → the browser), then restart `rigsby listen`."
+                    "Automation (your terminal app → the browser), then `rigsby stop` and `rigsby start`."
                 )
             return None
         url = result.stdout.strip()

@@ -1,4 +1,4 @@
-// Types and calls for the API served by `rigsby listen` (client/rigsby_client/portal/server.py).
+// Types and calls for the API served by `rigsby start` (client/rigsby_client/portal/server.py).
 
 export type Tone = "info" | "busy" | "ok" | "warn" | "error" | "listen";
 export type Phase = "idle" | "listening" | "transcribing" | "running";
