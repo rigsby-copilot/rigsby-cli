@@ -86,7 +86,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
     except (KeyboardInterrupt, EOFError):
         print()
         return 130
-    path = save_settings(url, key)
+    path = save_settings(url, key, email.strip().lower())
     print(f"Signed in to {url} as {email} (this laptop's fingerprint {crypto.key_id(key)}). Saved to {path}.")
     print(f"Phone: {_phone_line(status)}")
     return 0
@@ -275,9 +275,108 @@ def cmd_portal(args: argparse.Namespace) -> int:
     return 0
 
 
+def _memory_repo():
+    from rigsby_client.memory_sync import open_repo
+
+    settings = load_settings()
+    return open_repo(settings.email if settings else "")
+
+
+def _sync_memory() -> None:
+    """Share a local memory change with the other devices now (they also sync when they connect)."""
+    from rigsby_client.memory_sync import announce
+
+    settings = load_settings()
+    if settings is None:
+        return
+    try:
+        link = ServerLink(settings)
+        link.sync_on_connect = False
+        link.connect()
+    except ServerUnavailable:
+        print("Saved on this laptop; it syncs with your other devices when this laptop next connects.")
+        return
+    try:
+        result = announce(link)
+        if result and result.get("conflicts"):
+            print("Your devices changed the same notes differently: rigsby memory resolve")
+    finally:
+        link.close()
+
+
 def cmd_memory(args: argparse.Namespace) -> int:
-    text = _link().request("memory.get")["text"]
-    print(text.strip() or "No notes yet. Say \"remember …\" to Rigsby, or edit them in the portal.")
+    import os
+    import subprocess
+
+    from rigsby_client.memory_repo import MemoryRepoError
+
+    try:
+        repo = _memory_repo()
+        match args.action:
+            case "add":
+                print(f"Noted: {repo.add_note(' '.join(args.text))}")
+                _sync_memory()
+            case "forget":
+                print(f"Forgot: {repo.forget(args.number)}")
+                _sync_memory()
+            case "edit":
+                path = repo.path / "memory.md"
+                path.touch()
+                code = subprocess.call([os.environ.get("EDITOR", "open"), str(path)])
+                repo.commit_hand_edits()
+                _sync_memory()
+                return code
+            case "path":
+                print(repo.path / "memory.md")
+            case "log":
+                print(repo._out("log", "--graph", "--date=short", "--format=%h %ad %an: %s", "-n", "30") or "No history yet.")
+            case "sync":
+                _sync_memory()
+                print("In conflict: rigsby memory resolve" if repo.pending_conflict() else "Memory is in sync.")
+            case "resolve":
+                return _resolve_memory(repo)
+            case _:
+                if repo.pending_conflict():
+                    print("(Your devices changed the same notes differently: rigsby memory resolve)")
+                found = repo.notes()
+                if not found:
+                    print(f"No notes yet. Say \"remember …\" to Rigsby, or: rigsby memory add \"…\"  ({repo.path / 'memory.md'})")
+                for i, note in enumerate(found, 1):
+                    print(f"{i:3}. {note}")
+    except (MemoryRepoError, ValueError, IndexError) as e:
+        print(e)
+        return 1
+    return 0
+
+
+def _resolve_memory(repo) -> int:
+    """Opens the portal's conflict editor (served here, on this laptop) and waits for the resolution."""
+    import webbrowser
+
+    from rigsby_client.portal.server import PortalServer, RemoteBackend
+
+    if not repo.pending_conflict():
+        print("No memory conflict to resolve.")
+        return 0
+    try:
+        server = PortalServer(None, RemoteBackend(None), port=0)
+    except OSError as e:
+        print(f"Could not start the editor: {e}")
+        return 1
+    server.start()
+    url = f"{server.url}/#/memory"
+    print(f"Resolve it in your browser: {url}  (Ctrl-C to stop)")
+    webbrowser.open(url)
+    try:
+        while repo.pending_conflict():
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        print()
+        return 130
+    finally:
+        server.stop()
+    print("Resolved. Sharing it with your other devices…")
+    _sync_memory()
     return 0
 
 
@@ -360,8 +459,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=8766)
     p.set_defaults(func=cmd_portal)
 
-    sub.add_parser("memory", help="show the notes Rigsby keeps (edit them in the portal, or with "
-                                  "rigsby-server memory on the server)").set_defaults(func=cmd_memory)
+    p = sub.add_parser("memory", help="the notes Rigsby keeps (on this laptop, synced with your other devices)")
+    msub = p.add_subparsers(dest="action")
+    msub.add_parser("list", help="show the notes (default)")
+    m = msub.add_parser("add", help="add a note")
+    m.add_argument("text", nargs="+")
+    m = msub.add_parser("forget", help="remove a note by its number")
+    m.add_argument("number", type=int)
+    msub.add_parser("edit", help="open memory.md in $EDITOR")
+    msub.add_parser("path", help="print where memory.md is")
+    msub.add_parser("log", help="the memory's history (git log)")
+    msub.add_parser("sync", help="sync with your other devices now")
+    msub.add_parser("resolve", help="resolve a memory conflict in the browser")
+    p.set_defaults(func=cmd_memory, action=None)
     return parser
 
 

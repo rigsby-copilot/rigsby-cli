@@ -120,6 +120,15 @@ class Listener:
             return
         server.start()
         print(f"Portal: {server.url}")
+        if self.link is not None:
+            # A sync that needs the user opens the conflict editor here, served by this laptop.
+            def open_resolver(url=f"{server.url}/#/memory"):
+                import webbrowser
+
+                print(f"! Your devices changed the same notes differently. Resolve it: {url}")
+                webbrowser.open(url)
+
+            self.link.on_memory_conflict = open_resolver
 
     # Shutdown -------------------------------------------------------------------
 

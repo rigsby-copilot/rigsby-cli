@@ -84,6 +84,16 @@ export interface RunDetail {
 export interface Memory {
   text: string;
   path: string;
+  /** A sync found the same notes changed differently on two devices; see `memoryConflict`. */
+  conflict?: boolean;
+}
+
+export interface MemoryConflict {
+  ours: string;
+  theirs: string;
+  base: string;
+  /** Both versions with git conflict markers: the starting point for the resolution. */
+  merged: string;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -104,6 +114,9 @@ export const api = {
   memory: () => request<Memory>("GET", "/api/memory"),
   /** `base` is the text the edit started from; the server refuses (409) if the file has changed since. */
   saveMemory: (text: string, base: string) => request<Memory>("PUT", "/api/memory", { text, base }),
+  memoryConflict: () => request<MemoryConflict>("GET", "/api/memory/conflict"),
+  /** Saved as a merge commit with both devices' histories as parents. */
+  resolveMemory: (text: string) => request<Memory>("POST", "/api/memory/resolve", { text }),
   start: (objective: string) => request<{ ok: true }>("POST", "/api/run", { objective }),
   answer: (text: string) => request<{ ok: true }>("POST", "/api/answer", { text }),
   stop: () => request<{ ok: true }>("POST", "/api/stop", {}),
