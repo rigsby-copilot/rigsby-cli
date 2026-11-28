@@ -111,3 +111,15 @@ def test_a_device_that_took_notes_before_its_first_sync_merges_them(tmp_path):
     assert sync(a, b) == "merged"
     assert b.notes() == ["from b, before ever syncing", "from a"]
     assert sync(b, a) == "fast_forward" and a.read() == b.read()
+
+
+def test_notes_typed_into_a_new_memory_file_are_committed_and_shared(tmp_path):
+    """memory.md written by hand before Rigsby ever committed: it must still reach other devices."""
+    mine = MemoryRepo(tmp_path / "mine").ensure()
+    (mine.path / "memory.md").write_text('- replace "father" with "pappa"\n')
+    assert mine.head() is None
+    data = mine.bundle([])
+    assert data is not None and mine.head() is not None
+    other = MemoryRepo(tmp_path / "other").ensure()
+    assert other.apply(data) == "fast_forward"
+    assert other.notes() == ['replace "father" with "pappa"']
