@@ -61,6 +61,36 @@ def test_fn_shortcut_never_starts_and_cancels_if_started():
     assert events == ["start", "cancel:Fn was used with another key"]
 
 
+def test_esc_while_speaking_cancels_and_is_kept_from_other_apps():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.3); sched.advance(2)
+    assert d.escape() is True          # used here: the tap drops it
+    assert d.escape() is True          # a repeat while still held cancels nothing more
+    d.fn_up(); sched.advance(1)
+    assert events == ["start", "cancel:Cancelled"]
+
+
+def test_esc_before_recording_starts_means_it_never_starts():
+    d, sched, events = detector()
+    d.fn_down(); assert d.escape() is True
+    sched.advance(1); d.fn_up()
+    assert events == []
+
+
+def test_esc_without_fn_is_left_alone():
+    d, sched, events = detector()
+    assert d.escape() is False
+    d.fn_down(); sched.advance(0.3); sched.advance(2); d.fn_up()
+    assert d.escape() is False and events == ["start", "stop"]
+
+
+def test_the_next_press_after_esc_works():
+    d, sched, events = detector()
+    d.fn_down(); sched.advance(0.3); d.escape(); d.fn_up()
+    d.fn_down(); sched.advance(0.3); sched.advance(2); d.fn_up()
+    assert events == ["start", "cancel:Cancelled", "start", "stop"]
+
+
 def test_too_short_recording_is_cancelled():
     d, sched, events = detector()
     d.fn_down(); sched.advance(0.3); sched.advance(0.1); d.fn_up()

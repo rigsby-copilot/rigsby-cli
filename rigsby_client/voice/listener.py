@@ -21,7 +21,8 @@ from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_core.models.task import TaskStatus, recap
 from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
-from rigsby_client.voice.hotkey import FnHoldDetector, accessibility_trusted, fn_is_down, install_fn_monitor
+from rigsby_client.voice.hotkey import (FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
+                                        install_fn_monitor)
 from rigsby_client.voice.overlay import Overlay, copy_to_clipboard, play
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.selection import selected_text as read_selection
@@ -103,6 +104,9 @@ class Listener:
             clock=time.monotonic,
         )
         self._monitor = install_fn_monitor(self.detector)
+        self._escape_tap = install_escape_tap(self.detector)
+        if self._escape_tap is None:
+            print("Esc cancels while fn is held, but also reaches the app in front (macOS refused the key tap).")
         if self.watch_browser:
             self._start_browser_watch()
         print("Rigsby is listening. Hold fn and speak; release to run.")
@@ -202,7 +206,8 @@ class Listener:
         self.hub.set_phase("listening")
         self._listening_since = time.monotonic()
         self._fn_up_ticks = 0
-        self.overlay.show("Listening…", "Release fn when you're done." if not answering else "Say your answer, then release fn.",
+        self.overlay.show("Listening…", "Release fn when you're done · esc to cancel" if not answering
+                          else "Say your answer, then release fn · esc to cancel",
                           tone="listen")
         self._tick_level()
 
@@ -267,6 +272,9 @@ class Listener:
         if reason.startswith("Fn was used"):
             if not self.busy:
                 self.overlay.hide()
+        elif reason == "Cancelled":
+            print("· Cancelled (esc)")
+            self.overlay.show("Cancelled", "", tone="info", hide_after=1.0)
         else:
             self.overlay.show(reason, "", tone="info", hide_after=1.5)
 

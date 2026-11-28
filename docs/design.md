@@ -77,8 +77,9 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 - `_run()` runs the objective on the server with `remote_run(..., OverlayUI)` on a worker thread; approvals and questions arrive from the server. At the end it shows "Done / Stopped / Couldn't finish" with a **Copy code** button (digits taken with `extract_code`) or a **Copy** button.
 
 ### `hotkey.py`
-- `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. Any other key or modifier cancels (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
+- `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. `escape()` cancels while Fn is held ("Cancelled") and returns True so the key can be dropped. Any other key or modifier cancels silently (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
 - `install_fn_monitor()` sets up an `NSEvent` global monitor for flags-changed and key-down events.
+- `install_escape_tap()` adds a `CGEventTap` on the main run loop that gives Esc to `escape()` and drops it (and its key-up) while Fn is held, so it doesn't close a dialog in the front app; it re-enables itself if macOS turns it off. If macOS refuses the tap, Esc still cancels through the monitor but also reaches the front app.
 - `accessibility_trusted()` wraps `AXIsProcessTrustedWithOptions`.
 
 ### `recorder.py`
