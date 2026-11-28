@@ -159,6 +159,8 @@ class ServerLink:
         # Memory sync (memory_sync.py): this device's repo answers the server; a conflict calls this.
         self.on_memory_conflict: Callable[[], None] | None = None
         self.sync_on_connect = True
+        # Shared clipboard: text another device sent is put on this clipboard, then this is called (from, text).
+        self.on_clipboard: Callable[[str, str], None] | None = None
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
 
     @classmethod
@@ -299,7 +301,15 @@ class ServerLink:
             raise RemoteError("no_ui", "This laptop has nowhere to show the question")
         return {"answer": str(ui.ask(str(p.get("question", ""))))}
 
+    def _clipboard_received(self, sender: str, text: str) -> None:
+        if text:
+            threading.Thread(target=_set_clipboard, args=(self, sender, text), daemon=True,
+                             name="rigsby-clipboard").start()
+
     def _event(self, name: str, p: dict[str, Any]) -> None:
+        if name == "clip.received":
+            self._clipboard_received(str(p.get("from") or "another device"), str(p.get("text") or ""))
+            return
         run = self.active_run
         if run is None or not run.accepts(p.get("run_id")):
             return
@@ -311,6 +321,22 @@ class ServerLink:
             run.ui.result(Step.from_json(p["step"]))
         elif name == "run.finished":
             run.finish(Task.from_json(p["task"]))
+
+
+def _set_clipboard(link: "ServerLink", sender: str, text: str) -> None:
+    from rigsby_client import clipboard
+
+    try:
+        clipboard.write(text)
+    except Exception as e:  # noqa: BLE001 - no clipboard tool, or it failed
+        print(f"! Clipboard from {sender} not set: {e}", flush=True)
+        return
+    print(f"· Clipboard from {sender}: {clipboard.preview(text, 40)}", flush=True)
+    if link.on_clipboard is not None:
+        try:
+            link.on_clipboard(sender, text)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class RemoteRun:

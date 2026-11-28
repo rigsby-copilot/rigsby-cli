@@ -12,6 +12,8 @@ from typing import Callable
 
 FN_KEY_CODE = 63
 ESCAPE_KEY_CODE = 53
+C_KEY_CODE = 8
+CONTROL, OPTION, SHIFT, COMMAND = 1 << 18, 1 << 19, 1 << 17, 1 << 20
 FN_FLAG = 1 << 23  # NSEventModifierFlagFunction
 OTHER_MODIFIERS = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)  # shift, control, option, command
 
@@ -94,8 +96,13 @@ class FnHoldDetector:
             self.on_stop()
 
 
-def install_fn_monitor(detector: FnHoldDetector) -> object:
-    """Routes global keyboard events into the detector. Returns the monitor handle."""
+def is_clip_shortcut(key_code: int, flags: int) -> bool:
+    """⌃⌥C: send this clipboard to your other devices."""
+    return key_code == C_KEY_CODE and flags & (CONTROL | OPTION) == CONTROL | OPTION and not flags & (SHIFT | COMMAND)
+
+
+def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], None] | None = None) -> object:
+    """Routes global keyboard events into the detector (and ⌃⌥C to `on_clip_shortcut`). Returns the monitor handle."""
     from AppKit import NSEvent
 
     flags_changed_mask = 1 << 12  # NSEventMaskFlagsChanged
@@ -105,6 +112,10 @@ def install_fn_monitor(detector: FnHoldDetector) -> object:
     def handler(event) -> None:
         if event.type() != flags_changed_type and event.keyCode() == ESCAPE_KEY_CODE:
             detector.escape()  # only reached when the Esc tap isn't installed (it drops Esc while Fn is held)
+            return
+        if (event.type() != flags_changed_type and on_clip_shortcut is not None and not event.isARepeat()
+                and is_clip_shortcut(event.keyCode(), event.modifierFlags())):
+            on_clip_shortcut()
             return
         if event.type() == flags_changed_type:
             flags = event.modifierFlags()

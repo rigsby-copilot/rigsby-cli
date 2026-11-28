@@ -200,6 +200,29 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_clip(args: argparse.Namespace) -> int:
+    """Sends text to your other online devices' clipboards: the arguments, else piped input, else this clipboard."""
+    from rigsby_client import clipboard
+
+    try:
+        if args.text:
+            text = " ".join(args.text)
+        elif not sys.stdin.isatty():
+            text = sys.stdin.read()
+        else:
+            text = clipboard.read()
+        link = _link()
+        try:
+            result = clipboard.send(link, text)
+        finally:
+            link.close()
+    except (ValueError, clipboard.ClipboardUnavailable) as e:
+        print(e)
+        return 1
+    print(clipboard.sent_message(result))
+    return 0 if result.get("to") else 1
+
+
 def _phone_line(status: dict) -> str:
     phone = status.get("phone") or {}
     if not status.get("phone_paired"):
@@ -534,6 +557,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-portal", action="store_true", help="don't serve the portal")
     p.set_defaults(func=cmd_start)
     sub.add_parser("stop", help="stop Rigsby in the background").set_defaults(func=cmd_stop)
+    p = sub.add_parser("clip", help="send this clipboard (or the given text) to your other devices' clipboards")
+    p.add_argument("text", nargs="*", help="text to send instead of the clipboard (or pipe it in)")
+    p.set_defaults(func=cmd_clip)
     sub.add_parser("status", help="is Rigsby running, your account, memory, server and phone").set_defaults(
         func=cmd_status)
 
