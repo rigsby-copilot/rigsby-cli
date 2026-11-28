@@ -103,7 +103,8 @@ class Listener:
             schedule=lambda delay, fn: AppHelper.callLater(delay, fn),
             clock=time.monotonic,
         )
-        self._monitor = install_fn_monitor(self.detector)
+        self._monitor = install_fn_monitor(self.detector, on_clip_shortcut=self._send_clipboard)
+        self.link.on_clipboard = lambda sender, text: AppHelper.callAfter(self._clipboard_arrived, sender, text)
         self._escape_tap = install_escape_tap(self.detector)
         if self._escape_tap is None:
             print("Esc cancels while fn is held, but also reaches the app in front (macOS refused the key tap).")
@@ -264,6 +265,31 @@ class Listener:
             AppHelper.callAfter(self._handle_text, text, selection)
 
         threading.Thread(target=work, daemon=True).start()
+
+    # Shared clipboard -------------------------------------------------------------
+
+    def _send_clipboard(self) -> None:
+        """⌃⌥C: send this clipboard to your other online devices."""
+        from rigsby_client import clipboard
+
+        def work() -> None:
+            try:
+                text = clipboard.read()
+                message = clipboard.sent_message(clipboard.send(self.link, text))
+                tone = "info"
+            except Exception as e:  # noqa: BLE001 - empty, too large, offline
+                message, tone = str(e), "error"
+            print(("· " if tone == "info" else "! ") + message)
+            if not self.busy:
+                AppHelper.callAfter(self.overlay.show, "Clipboard", message, tone=tone, hide_after=3)
+
+        threading.Thread(target=work, daemon=True, name="rigsby-clipboard-send").start()
+
+    def _clipboard_arrived(self, sender: str, text: str) -> None:
+        from rigsby_client.clipboard import preview
+
+        if not self.busy:
+            self.overlay.show(f"Clipboard from {sender}", preview(text), tone="info", hide_after=2.5)
 
     def _on_hold_cancel(self, reason: str) -> None:
         if self.recorder.recording:
