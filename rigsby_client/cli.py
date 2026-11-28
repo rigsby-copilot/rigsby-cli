@@ -316,6 +316,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Memory:  {line}")
     except MemoryRepoError as e:
         print(f"Memory:  {e}")
+    print(f"Jobs:    {_jobs_line(state is not None)}")
     if settings is None:
         return 0 if state else 1
     try:
@@ -327,6 +328,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         return _server_status(link)
     finally:
         link.close()
+
+
+def _jobs_line(running: bool) -> str:
+    """Whether this laptop takes Claude Code jobs (it must have Claude Code), and what it holds."""
+    from rigsby_client.jobs import LaptopJobs, check_access
+
+    ok, reason = check_access()
+    if not ok:
+        return f"not taken here: {reason}"
+    held = LaptopJobs(access=lambda: (ok, reason)).list()
+    active = [j for j in held if j.active]
+    line = "taken here (Claude Code is signed in)" if running else "taken here once Rigsby runs (rigsby start)"
+    return line + (f"; {len(active)} queued or running (rigsby jobs)" if active else "")
 
 
 def _server_status(link: ServerLink) -> int:
