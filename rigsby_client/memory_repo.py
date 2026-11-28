@@ -213,8 +213,9 @@ class MemoryRepo:
             if self._is_ancestor(head, peer):
                 self._git("merge", "-q", "--ff-only", peer)
                 return "fast_forward"
-            merged = self._git("merge", "-q", "--no-ff", "--no-edit", "-m", "Merge memory from another device", peer,
-                               check=False)
+            # Unrelated histories happen when a new device took notes before its first sync.
+            merged = self._git("merge", "-q", "--no-ff", "--no-edit", "--allow-unrelated-histories",
+                               "-m", "Merge memory from another device", peer, check=False)
             if merged.returncode == 0:
                 return "merged"
             combined = combine_additions((self.path / FILE).read_text())
@@ -268,7 +269,7 @@ class MemoryRepo:
             peer = self.pending_conflict()
             if peer is None:
                 raise MemoryRepoError("There is no memory conflict to resolve.")
-            self._git("merge", "-q", "--no-ff", "--no-commit", peer, check=False)
+            self._git("merge", "-q", "--no-ff", "--no-commit", "--allow-unrelated-histories", peer, check=False)
             (self.path / FILE).write_text(notes.normalized(text))
             self._git("add", FILE)
             self._git("commit", "-q", "--no-edit", "-m", "Resolve memory conflict")

@@ -102,3 +102,12 @@ def test_combine_additions():
     assert combine_additions(both_added) == "- base\n- a\n- b\n"
     edited = "<<<<<<< ours\n- x\n||||||| base\n- old\n=======\n- y\n>>>>>>> theirs\n"
     assert combine_additions(edited) is None
+
+
+def test_a_device_that_took_notes_before_its_first_sync_merges_them(tmp_path):
+    a, b = repos(tmp_path, "a", "b")
+    a.add_note("from a")
+    b.add_note("from b, before ever syncing")
+    assert sync(a, b) == "merged"
+    assert b.notes() == ["from b, before ever syncing", "from a"]
+    assert sync(b, a) == "fast_forward" and a.read() == b.read()
