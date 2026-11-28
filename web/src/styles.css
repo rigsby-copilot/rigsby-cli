@@ -694,3 +694,130 @@ main {
 @media (max-width: 640px) { .conflict-sides { grid-template-columns: 1fr; } }
 .memory-foot { flex-wrap: wrap; gap: 8px; }
 .memory-foot button { white-space: nowrap; }
+
+/* Claude Code jobs */
+.jobs {
+  display: grid;
+  gap: 16px;
+  max-width: 960px;
+  margin: 0 auto;
+}
+.jobs h2,
+.jobs h3 {
+  margin: 0 0 4px;
+}
+.laptops {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.tag-ok .tone-dot {
+  background: var(--ok);
+}
+.tag-off .tone-dot {
+  background: var(--muted);
+}
+.job-list {
+  display: grid;
+  gap: 4px;
+}
+.job {
+  border-top: 1px solid var(--border);
+  padding: 6px 0;
+}
+.job:first-of-type {
+  border-top: none;
+}
+.job-head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 10px;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: none;
+  padding: 8px 4px;
+}
+.job-prompt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.job.open .job-prompt {
+  white-space: normal;
+}
+.job-meta {
+  grid-column: 2;
+  font-size: 13px;
+}
+.job-progress {
+  margin: 0 4px 4px 26px;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.job-body {
+  padding: 4px 4px 8px 26px;
+  min-width: 0;
+}
+.job-body dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.job-body dt {
+  color: var(--muted);
+}
+.job-body dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.job-body h4 {
+  margin: 12px 0 4px;
+  font-size: 13px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.job-body pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 0;
+  font-size: 13px;
+  max-height: 420px;
+  overflow: auto;
+}
+.status-queued {
+  background: var(--muted);
+}
+.status-done {
+  background: var(--ok);
+}
+.status-interrupted {
+  background: var(--warn);
+}
+.laptops .tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 3px 10px;
+  background: var(--surface-2);
+}
+.laptops .tone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
