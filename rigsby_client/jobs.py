@@ -13,7 +13,7 @@ in the job's folder. acceptEdits lets Claude edit files there; anything else tha
 (most shell commands) is denied, because nobody is watching. RIGSBY_JOBS_PERMISSION_MODE changes it.
 
     server -> laptop   jobs.access                          -> {available, reason, active}
-                       job.add {prompt, folder?, run_at?, created_by?}  -> job
+                       job.add {prompt, folder?, run_at? | when?, created_by?}  -> job   (when: "18:30", "in 2h", local time)
                        jobs.list                            -> [job]
                        job.cancel {id}                      -> job
     laptop -> server   event job.changed {job}              (the server passes it on)
@@ -34,7 +34,7 @@ from typing import Any, Callable
 from rigsby_core import config
 from rigsby_core.channel import RemoteError
 from rigsby_core.models.job import (ACTIVE, CANCELLED, DONE, FAILED, FINISHED, INTERRUPTED, MAX_PROGRESS, MAX_PROMPT,
-                                    MAX_RESULT, QUEUED, RUNNING, Job, tail)
+                                    MAX_RESULT, QUEUED, RUNNING, Job, parse_when, tail)
 
 MAX_FINISHED = 100
 ACCESS_TTL = 300.0          # re-check Claude Code access at most this often
@@ -177,7 +177,13 @@ class LaptopJobs:
         if not ok:
             raise RemoteError("no_claude_code", reason)
         folder = str(resolve_folder(str(p.get("folder") or "")))
-        job = Job.new(prompt, folder=folder, run_at=float(p.get("run_at") or 0),
+        run_at = float(p.get("run_at") or 0)
+        if p.get("when"):
+            try:
+                run_at = parse_when(str(p["when"]))  # in this laptop's time zone: the user's
+            except ValueError as e:
+                raise RemoteError("invalid", str(e)) from e
+        job = Job.new(prompt, folder=folder, run_at=run_at,
                       created_by=str(p.get("created_by") or ""))
         with self._lock:
             self._jobs[job.id] = job
