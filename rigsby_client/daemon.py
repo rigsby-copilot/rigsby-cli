@@ -164,6 +164,9 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
             link.on_memory_conflict = open_resolver
         except OSError as e:
             print(f"Portal not started (port {portal_port}: {e}).", flush=True)
+    from rigsby_client import jobs
+
+    laptop_jobs = jobs.attach(link)
     link.keep_connected()
     heartbeat.update(message="Connecting")
 
@@ -172,6 +175,7 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
         signal.signal(sig, lambda *_: done.set())
     while not done.wait(1.0):
         pass
+    laptop_jobs.stop()
     link.close()
     if server is not None:
         server.stop()

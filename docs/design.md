@@ -58,6 +58,22 @@ client/
 ---
 
 
+## Claude Code jobs (`jobs.py`, `jobs_cli.py`)
+
+`check_access()`: `claude` on the PATH (or `RIGSBY_CLAUDE_BIN`), and `claude auth status` reports
+`loggedIn`. Only the yes/no and a reason leave the laptop, never the account. `LaptopJobs` keeps
+this laptop's jobs in `config_dir()/jobs/jobs.json` (0600), with each run's stream-json output in
+`<id>.log`, and keeps the last 100 finished. It answers the server's `jobs.access`, `job.add` (access
+is checked again, and the folder must exist), `jobs.list` and `job.cancel`. Its runner thread starts the
+earliest due job, one at a time, as `claude -p PROMPT --output-format stream-json --verbose
+--permission-mode acceptEdits` (`RIGSBY_JOBS_PERMISSION_MODE`) in the job's folder, in its own process
+group. It reports progress (the last tool call or line of text, at most once a second) and the result,
+cost and turns as `job.changed` events. Cancel or stop sends SIGTERM to the group. A job still
+`running` at load is marked `interrupted`. Jobs time out after 4 hours. `attach(link)` sets this up
+for `rigsby start` (both the voice listener and the headless process). Short commands take no jobs.
+`jobs_cli.py` holds `rigsby job` / `rigsby jobs`: `parse_when` reads `18:30`, `9:15 pm`, `in 2h`,
+`45m` and `2026-11-29 09:00`, and a relative `--dir` is made absolute on this laptop.
+
 ## Memory (`memory_repo.py`, `memory_sync.py`)
 
 `MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which the background process (`rigsby start`) opens in the browser when a sync needs the user. `last_changed()` and `last_synced()` (marked on every `sync.state`/`sync.apply`) feed `rigsby status`.

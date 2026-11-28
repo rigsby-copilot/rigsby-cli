@@ -15,6 +15,7 @@ import threading
 from rigsby_core.apps import AppCatalog
 from rigsby_core.models.decision import Decision
 from rigsby_core import crypto
+from rigsby_core.channel import RemoteError
 from rigsby_core.connection import CommandError, OperatorError
 from rigsby_core.phone import Phone
 from rigsby_client.server_link import (RemotePhoneConnection, ServerLink, ServerSettings, ServerUnavailable,
@@ -223,6 +224,61 @@ def cmd_clip(args: argparse.Namespace) -> int:
     return 0 if result.get("to") else 1
 
 
+def cmd_job(args: argparse.Namespace) -> int:
+    """Hands a prompt to a laptop with Claude Code (this one or another), now or at a time."""
+    from rigsby_client import jobs_cli
+
+    prompt = " ".join(args.prompt) if args.prompt else (sys.stdin.read() if not sys.stdin.isatty() else "")
+    if not prompt.strip():
+        print('What should Claude Code do? rigsby job "fix the failing test" [--dir ~/project] [--at 18:30]')
+        return 1
+    try:
+        run_at = jobs_cli.parse_when(args.at) if args.at else 0.0
+    except ValueError as e:
+        print(e)
+        return 1
+    link = _link()
+    try:
+        job = link.request("jobs.create", {"prompt": prompt, "laptop": args.laptop or "",
+                                           "folder": jobs_cli.folder_arg(args.dir), "run_at": run_at}, timeout=90)
+        print(f"Job {job['id']} is on {job['laptop_name']} ({jobs_cli.status_text(job)}) in {job['folder']}.")
+        if not args.wait:
+            print(f"Follow it: rigsby jobs show {job['id']}")
+            return 0
+        done = jobs_cli.follow(link, job["id"])
+    finally:
+        link.close()
+    if done is None:
+        print("The job is no longer listed (its laptop went offline?).")
+        return 1
+    jobs_cli.print_job(done)
+    return 0 if done.get("status") == "done" else 1
+
+
+def cmd_jobs(args: argparse.Namespace) -> int:
+    from rigsby_client import jobs_cli
+
+    link = _link()
+    try:
+        if args.action == "cancel":
+            job = link.request("jobs.cancel", {"id": args.id}, timeout=60)
+            print(f"Job {job['id']} on {job['laptop_name']}: {job['status']}.")
+            return 0
+        if args.action == "show":
+            job = jobs_cli.find(link, args.id)
+            if job is None:
+                print(f"No single job {args.id!r} on the laptops online (rigsby jobs lists them).")
+                return 1
+            if args.wait and job.get("status") not in ("done", "failed", "cancelled", "interrupted"):
+                job = jobs_cli.follow(link, job["id"]) or job
+            jobs_cli.print_job(job)
+            return 0
+        jobs_cli.print_list(link.request("jobs.list", {}, timeout=60))
+        return 0
+    finally:
+        link.close()
+
+
 def _phone_line(status: dict) -> str:
     phone = status.get("phone") or {}
     if not status.get("phone_paired"):
@@ -260,6 +316,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"Memory:  {line}")
     except MemoryRepoError as e:
         print(f"Memory:  {e}")
+    print(f"Jobs:    {_jobs_line(state is not None)}")
     if settings is None:
         return 0 if state else 1
     try:
@@ -271,6 +328,19 @@ def cmd_status(args: argparse.Namespace) -> int:
         return _server_status(link)
     finally:
         link.close()
+
+
+def _jobs_line(running: bool) -> str:
+    """Whether this laptop takes Claude Code jobs (it must have Claude Code), and what it holds."""
+    from rigsby_client.jobs import LaptopJobs, check_access
+
+    ok, reason = check_access()
+    if not ok:
+        return f"not taken here: {reason}"
+    held = LaptopJobs(access=lambda: (ok, reason)).list()
+    active = [j for j in held if j.active]
+    line = "taken here (Claude Code is signed in)" if running else "taken here once Rigsby runs (rigsby start)"
+    return line + (f"; {len(active)} queued or running (rigsby jobs)" if active else "")
 
 
 def _server_status(link: ServerLink) -> int:
@@ -560,6 +630,22 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("clip", help="send this clipboard (or the given text) to your other devices' clipboards")
     p.add_argument("text", nargs="*", help="text to send instead of the clipboard (or pipe it in)")
     p.set_defaults(func=cmd_clip)
+    p = sub.add_parser("job", help="hand Claude Code work to a laptop that has Claude Code, now or at a time")
+    p.add_argument("prompt", nargs="*", help="what Claude Code should do (or pipe it in)")
+    p.add_argument("--laptop", help="the laptop to run it on, by name (default: any with Claude Code, least busy)")
+    p.add_argument("--dir", help="the folder to run it in, on that laptop (default: its home folder)")
+    p.add_argument("--at", help="when: 18:30, 'in 2h', '2026-11-29 09:00' (default: now)")
+    p.add_argument("--wait", action="store_true", help="follow it here until it ends")
+    p.set_defaults(func=cmd_job)
+    p = sub.add_parser("jobs", help="your Claude Code jobs on the laptops online (show ID, cancel ID)")
+    jsub = p.add_subparsers(dest="action")
+    jsub.add_parser("list", help="the jobs and which laptops take them (default)")
+    j = jsub.add_parser("show", help="one job: its prompt, progress and result")
+    j.add_argument("id")
+    j.add_argument("--wait", action="store_true", help="follow it until it ends")
+    j = jsub.add_parser("cancel", help="cancel a queued or running job")
+    j.add_argument("id")
+    p.set_defaults(func=cmd_jobs, action=None)
     sub.add_parser("status", help="is Rigsby running, your account, memory, server and phone").set_defaults(
         func=cmd_status)
 
@@ -634,6 +720,12 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except ServerUnavailable as e:
         print(e)
+        return 1
+    except RemoteError as e:
+        if e.kind == "unknown_method":
+            print("The Rigsby server is older than this laptop's Rigsby: update it and restart it.")
+        else:
+            print(e.message or e.kind)
         return 1
     except OperatorError as e:
         print(f"Connection error: {e}")
