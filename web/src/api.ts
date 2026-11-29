@@ -126,6 +126,29 @@ export interface JobLaptop {
   active: number;
 }
 
+export interface RoomMember {
+  email: string;
+  name: string;
+  responsibilities: string;
+  joined_at: number;
+  left_at?: number;
+}
+
+export interface Room {
+  room: string;
+  active: boolean;
+  owner: string;
+  you_own: boolean;
+  you: string;
+  created_at: number;
+  expires_at: number;
+  joined_at: number;
+  left_at: number;
+  members: RoomMember[];
+  collaboration: string;
+  conflict: boolean;
+}
+
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(path, {
     method,
@@ -148,6 +171,19 @@ export const api = {
   /** Saved as a merge commit with both devices' histories as parents. */
   resolveMemory: (text: string) => request<Memory>("POST", "/api/memory/resolve", { text }),
   jobs: () => request<{ jobs: Job[]; laptops: JobLaptop[] }>("GET", "/api/jobs"),
+  rooms: () => request<{ current: Room[]; previous: Room[] }>("GET", "/api/rooms"),
+  createRoom: (room: string, passkey: string, hours: number, responsibilities: string) =>
+    request<Room>("POST", "/api/rooms", { action: "create", room, passkey, hours, responsibilities }),
+  joinRoom: (room: string, passkey: string, responsibilities: string) =>
+    request<Room>("POST", "/api/rooms", { action: "join", room, passkey, responsibilities }),
+  leaveRoom: (room: string) => request<unknown>("POST", `/api/rooms/${room}/leave`, {}),
+  /** `base` is the text the edit started from: refused (409) if collaboration.md changed since. */
+  saveCollaboration: (room: string, text: string, base: string) =>
+    request<Room>("PUT", `/api/rooms/${room}/collaboration`, { text, base }),
+  setResponsibilities: (room: string, responsibilities: string) =>
+    request<Room>("PUT", `/api/rooms/${room}/me`, { responsibilities }),
+  roomConflict: (room: string) => request<MemoryConflict>("GET", `/api/rooms/${room}/conflict`),
+  resolveRoom: (room: string, text: string) => request<Room>("POST", `/api/rooms/${room}/resolve`, { text }),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`, {}),
   start: (objective: string) => request<{ ok: true }>("POST", "/api/run", { objective }),
   answer: (text: string) => request<{ ok: true }>("POST", "/api/answer", { text }),

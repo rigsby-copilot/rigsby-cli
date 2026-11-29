@@ -15,6 +15,12 @@ and anything that changes state must come from the portal's own origin with a JS
     GET  /api/jobs             {"jobs", "laptops"}: Claude Code jobs on all your laptops online (from the server)
     POST /api/jobs/<id>/cancel cancel one (on whichever laptop holds it)
     POST /api/memory/resolve   {"text"}: commit the resolution as a merge of both histories
+    GET  /api/rooms            {"current", "previous"}: this profile's rooms (rooms.py), with members and notes
+    POST /api/rooms            {"action": "create"|"join", "room", "passkey", "hours"?, "responsibilities"?}
+    POST /api/rooms/<id>/leave
+    PUT  /api/rooms/<id>/collaboration  {"text", "base"}: 409 if it changed since base
+    PUT  /api/rooms/<id>/me    {"responsibilities"}
+    GET  /api/rooms/<id>/conflict, POST /api/rooms/<id>/resolve {"text"}: collaboration.md changed on two devices
     POST /api/presence         {"focused"}: the portal tab is focused (hides the overlay)
     POST /api/buttons/<id>     press a button on the current panel
     POST /api/run              {"objective"}: start a run
@@ -43,6 +49,7 @@ DEFAULT_PORT = 8766
 STATIC_DIR = Path(__file__).parent / "static"
 # Run ids and screenshot names as the server's run logs use them (server/rigsby_server/history.py).
 RUN_ID = re.compile(r"^\d{8}-\d{6}$")
+ROOM = re.compile(r"^[a-z0-9][a-z0-9-]{2,39}$")
 JOB_ID = re.compile(r"^[0-9a-f]{3,32}$")
 SHOT = re.compile(r"^step_\d{2,}\.png$")
 MAX_BODY = 256 * 1024
@@ -109,6 +116,44 @@ class RemoteBackend:
         self.repo_factory().resolve(text)
         self._synced()
         return self.memory()
+
+    # Rooms (rooms.py): only while Rigsby runs here (`rigsby start`), which takes part in them.
+
+    def _rooms(self):
+        rooms = getattr(self.link, "rooms", None)
+        if rooms is None:
+            raise RemoteError("unavailable", "Rooms need Rigsby running on this laptop (rigsby start)")
+        return rooms
+
+    def rooms(self) -> dict[str, Any]:
+        return self._rooms().listing()
+
+    def room_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        rooms, action = self._rooms(), body.get("action")
+        room, passkey = str(body.get("room") or ""), str(body.get("passkey") or "")
+        responsibilities = str(body.get("responsibilities") or "")
+        if action == "create":
+            return rooms.create(room, passkey, hours=float(body.get("hours") or 0), responsibilities=responsibilities)
+        if action == "join":
+            return rooms.join(room, passkey, responsibilities=responsibilities)
+        raise ValueError("action must be create or join")
+
+    def leave_room(self, room: str) -> dict[str, Any]:
+        self._rooms().leave(room)
+        return self.rooms()
+
+    def save_collaboration(self, room: str, text: str, base: str | None) -> dict[str, Any]:
+        return self._rooms().save_collaboration(room, text, base)
+
+    def set_responsibilities(self, room: str, text: str) -> dict[str, Any]:
+        return self._rooms().set_responsibilities(room, text)
+
+    def room_conflict(self, room: str) -> dict[str, Any] | None:
+        c = self._rooms().conflict(room)
+        return None if c is None else {"ours": c.ours, "theirs": c.theirs, "base": c.base, "merged": c.merged}
+
+    def resolve_room(self, room: str, text: str) -> dict[str, Any]:
+        return self._rooms().resolve(room, text)
 
     def jobs(self) -> dict[str, Any]:
         """Claude Code jobs on every laptop of the profile that is online; the server gathers them live."""
@@ -206,6 +251,8 @@ def _make_handler(server: PortalServer):
                 self._get()
             except (OperatorError, RemoteError) as e:  # the laptop's portal cannot reach the Rigsby server
                 self._error(HTTPStatus.SERVICE_UNAVAILABLE, str(e))
+            except ValueError as e:   # e.g. a room this profile isn't in
+                self._error(HTTPStatus.BAD_REQUEST, str(e))
 
         def _get(self) -> None:
             if not self._host_ok():
@@ -236,6 +283,11 @@ def _make_handler(server: PortalServer):
                     return self._json(conflict) if conflict else self._error(404, "no memory conflict")
                 case ["jobs"]:
                     return self._json(server.backend.jobs())
+                case ["rooms"]:
+                    return self._json(server.backend.rooms())
+                case ["rooms", room, "conflict"] if ROOM.match(room):
+                    conflict = server.backend.room_conflict(room)
+                    return self._json(conflict) if conflict else self._error(404, "no conflict in that room")
             return self._error(404, "not found")
 
         do_HEAD = do_GET
@@ -253,6 +305,8 @@ def _make_handler(server: PortalServer):
                 self._error(HTTPStatus.SERVICE_UNAVAILABLE, str(e))
             except MemoryRepoError as e:
                 self._error(HTTPStatus.CONFLICT, str(e))
+            except ValueError as e:   # a room action the user can fix (wrong passkey, bad room ID, ...)
+                self._error(HTTPStatus.BAD_REQUEST, str(e))
 
         def _write_checked(self, method: str) -> None:
             if not self._host_ok() or not self._origin_ok():
@@ -276,6 +330,8 @@ def _make_handler(server: PortalServer):
                 if not isinstance(text, str):
                     return self._error(400, "text must be a string")
                 return self._json(server.backend.resolve_memory(text))
+            if parts[:2] == ["api", "rooms"]:
+                return self._room_write(method, parts[2:], body)
             if method == "POST" and len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" \
                     and JOB_ID.match(parts[2]):
                 return self._json(server.backend.cancel_job(parts[2]))
@@ -309,6 +365,30 @@ def _make_handler(server: PortalServer):
                     if hub.controller is None or not hub.controller.stop():
                         return self._error(409, "nothing is running")
                     return self._json({"ok": True})
+            return self._error(404, "not found")
+
+        def _room_write(self, method: str, rest: list[str], body: dict[str, Any]) -> None:
+            backend = server.backend
+            if method == "POST" and rest == []:
+                return self._json(backend.room_action(body))
+            if len(rest) != 2 or not ROOM.match(rest[0]):
+                return self._error(404, "not found")
+            room, what = rest
+            text = body.get("text")
+            if method == "POST" and what == "leave":
+                return self._json(backend.leave_room(room))
+            if method == "PUT" and what == "me":
+                return self._json(backend.set_responsibilities(room, str(body.get("responsibilities") or "")))
+            if not isinstance(text, str):
+                return self._error(400, "text must be a string")
+            if method == "PUT" and what == "collaboration":
+                base = body.get("base")
+                try:
+                    return self._json(backend.save_collaboration(room, text, base if isinstance(base, str) else None))
+                except MemoryConflict as e:
+                    return self._json({"error": str(e)}, 409)
+            if method == "POST" and what == "resolve":
+                return self._json(backend.resolve_room(room, text))
             return self._error(404, "not found")
 
         # Server-Sent Events -----------------------------------------------------------

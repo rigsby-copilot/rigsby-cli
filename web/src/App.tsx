@@ -5,12 +5,14 @@ import { JobsView } from "./JobsView";
 import { useLiveState, usePresence, useRoute } from "./hooks";
 import { MemoryView } from "./MemoryView";
 import { NowView } from "./NowView";
+import { RoomsView } from "./RoomsView";
 
 const TABS = [
   { id: "now", label: "Now" },
   { id: "history", label: "History" },
   { id: "jobs", label: "Jobs" },
   { id: "memory", label: "Memory" },
+  { id: "rooms", label: "Rooms" },
 ];
 
 export function App() {
@@ -54,6 +56,7 @@ export function App() {
         )}
         {tab === "jobs" && <JobsView reloadKey={String(state?.jobs_version ?? 0)} />}
         {tab === "memory" && <MemoryView />}
+        {tab === "rooms" && <RoomsView selected={route[1] ?? null} onSelect={(id) => go(id ? `rooms/${id}` : "rooms")} />}
       </main>
       {state?.live && (
         <footer className="foot muted">The on-screen panel stays hidden while this tab is in front.</footer>

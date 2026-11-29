@@ -80,7 +80,12 @@ def repo_path() -> Path:
 
 
 class MemoryRepo:
+    """A git repository holding one text file (`file`) that devices sync, plus any other files it keeps.
+    Rooms (rooms.py) use the same class for a room's collaboration.md."""
+
     _locks: dict[str, threading.RLock] = {}
+    file = FILE
+    union_files: tuple[str, ...] = ("rooms.log",)   # merged by keeping both sides' lines (git's union driver)
 
     def __init__(self, path: Path | None = None, *, name: str = "Rigsby", email: str = "rigsby@localhost"):
         self.path = Path(path or repo_path())
@@ -111,6 +116,11 @@ class MemoryRepo:
                 for key, value in (("commit.gpgsign", "false"), ("core.autocrlf", "false"), ("merge.ff", "true"),
                                    ("merge.conflictStyle", "diff3")):
                     self._git("config", key, value)
+            attributes = self.path / ".git" / "info" / "attributes"
+            wanted = "".join(f"{name} merge=union\n" for name in self.union_files)
+            if wanted and (not attributes.exists() or attributes.read_text() != wanted):
+                attributes.parent.mkdir(parents=True, exist_ok=True)
+                attributes.write_text(wanted)
             return self
 
     # --- reading -------------------------------------------------------------------------------
@@ -128,7 +138,7 @@ class MemoryRepo:
 
     def read(self) -> str:
         self.ensure()
-        f = self.path / FILE
+        f = self.path / self.file
         return f.read_text() if f.exists() else ""
 
     def notes(self) -> list[str]:
@@ -158,12 +168,37 @@ class MemoryRepo:
             self.ensure()
             if self.pending_conflict():
                 raise MemoryRepoError("Resolve the memory conflict first (rigsby memory resolve).")
-            (self.path / FILE).write_text(notes.normalized(text))
-            self._git("add", FILE)
+            (self.path / self.file).write_text(notes.normalized(text))
+            self._git("add", self.file)
             if self.head() is not None and self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
                 return self.head()
             if self.head() is None and not text.strip():
                 return None
+            self._git("commit", "-q", "-m", message)
+            return self.head()
+
+    def read_file(self, name: str) -> str:
+        self.ensure()
+        f = self.path / name
+        return f.read_text() if f.is_file() else ""
+
+    def commit_files(self, files: dict[str, str | None], message: str) -> str | None:
+        """Writes (or, for None, deletes) other files of the repository as one commit; no commit if nothing
+        changed. Returns the head."""
+        with self.lock:
+            self.ensure()
+            if self.pending_conflict():
+                raise MemoryRepoError("Resolve the conflict first.")
+            for name, text in files.items():
+                f = self.path / name
+                if text is None:
+                    f.unlink(missing_ok=True)
+                else:
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(text)
+            self._git("add", "-A", "--", *files)
+            if self._git("diff", "--cached", "--quiet", check=False).returncode == 0:
+                return self.head()
             self._git("commit", "-q", "-m", message)
             return self.head()
 
@@ -195,7 +230,7 @@ class MemoryRepo:
                 # Notes written into memory.md before Rigsby ever committed (the first edit by hand).
                 if self.read().strip():
                     self.commit(self.read(), "Edit memory by hand")
-            elif self._git("status", "--porcelain", "--", FILE).stdout.strip():
+            elif self._git("status", "--porcelain", "--", self.file).stdout.strip():
                 self.commit(self.read(), "Edit memory by hand")
 
     # --- syncing ---------------------------------------------------------------------------------
@@ -241,11 +276,12 @@ class MemoryRepo:
                                "-m", "Merge memory from another device", peer, check=False)
             if merged.returncode == 0:
                 return "merged"
-            combined = combine_additions((self.path / FILE).read_text())
+            unmerged = self._out("diff", "--name-only", "--diff-filter=U").split()
+            combined = combine_additions((self.path / self.file).read_text()) if unmerged == [self.file] else None
             if combined is not None:
                 # Both sides only added notes at the same place (the usual case): keep both.
-                (self.path / FILE).write_text(combined)
-                self._git("add", FILE)
+                (self.path / self.file).write_text(combined)
+                self._git("add", self.file)
                 self._git("commit", "-q", "--no-edit", "-m", "Merge memory from another device")
                 return "merged"
             self._git("merge", "--abort", check=False)
@@ -283,7 +319,7 @@ class MemoryRepo:
             return Conflict(peer, base, ours, theirs, merged)
 
     def _show(self, rev: str) -> str:
-        result = self._git("show", f"{rev}:{FILE}", check=False)
+        result = self._git("show", f"{rev}:{self.file}", check=False)
         return result.stdout.decode() if result.returncode == 0 else ""
 
     def resolve(self, text: str) -> str:
@@ -293,8 +329,8 @@ class MemoryRepo:
             if peer is None:
                 raise MemoryRepoError("There is no memory conflict to resolve.")
             self._git("merge", "-q", "--no-ff", "--no-commit", "--allow-unrelated-histories", peer, check=False)
-            (self.path / FILE).write_text(notes.normalized(text))
-            self._git("add", FILE)
+            (self.path / self.file).write_text(notes.normalized(text))
+            self._git("add", self.file)
             self._git("commit", "-q", "--no-edit", "-m", "Resolve memory conflict")
             parents = self._out("rev-list", "--parents", "-n", "1", "HEAD").split()[1:]
             if peer not in parents:

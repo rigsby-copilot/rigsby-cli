@@ -38,9 +38,11 @@ def open_repo(email: str = "") -> MemoryRepo:
 class MemoryHandlers:
     """Channel handlers for one connection. `on_conflict` is called when a merge needs the user."""
 
-    def __init__(self, repo_factory: Callable[[], MemoryRepo], on_conflict: Callable[[], None] | None = None):
+    def __init__(self, repo_factory: Callable[[], MemoryRepo], on_conflict: Callable[[], None] | None = None,
+                 rooms=None):
         self.repo_factory = repo_factory
         self.on_conflict = on_conflict
+        self.rooms = rooms  # rooms.Rooms: their notes go with the memory to the agent; rooms.log comes with it
 
     def handlers(self) -> dict[str, Callable[[dict[str, Any]], Any]]:
         return {"memory.read": self.read, "memory.append": self.append, "sync.state": self.state,
@@ -53,7 +55,13 @@ class MemoryHandlers:
             raise RemoteError("memory", str(e)) from e
 
     def read(self, p: dict[str, Any]) -> dict[str, Any]:
-        return {"text": self._repo().read()}
+        out: dict[str, Any] = {"text": self._repo().read()}
+        if self.rooms is not None:
+            try:
+                out["rooms"] = self.rooms.context_for_prompt()
+            except Exception:  # noqa: BLE001 - the memory still goes to the agent
+                out["rooms"] = ""
+        return out
 
     def append(self, p: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -80,6 +88,9 @@ class MemoryHandlers:
             raise RemoteError("memory", str(e)) from e
         if status == "conflict" and self.on_conflict is not None:
             threading.Thread(target=self.on_conflict, daemon=True, name="rigsby-memory-conflict").start()
+        if status in ("fast_forward", "merged") and self.rooms is not None:
+            # rooms.log may say this profile joined or left a room on another device
+            threading.Thread(target=self.rooms.sync_all, daemon=True, name="rigsby-rooms-sync").start()
         return {"status": status}
 
     def seed(self, p: dict[str, Any]) -> dict[str, Any]:

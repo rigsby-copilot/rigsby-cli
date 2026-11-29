@@ -164,9 +164,11 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
             link.on_memory_conflict = open_resolver
         except OSError as e:
             print(f"Portal not started (port {portal_port}: {e}).", flush=True)
-    from rigsby_client import jobs
+    from rigsby_client import jobs, rooms
 
     laptop_jobs = jobs.attach(link)
+    rooms.attach(link, open_url=(lambda room_id: webbrowser.open(f"{server.url}/#/rooms/{room_id}"))
+                 if server is not None else None)
     link.keep_connected()
     heartbeat.update(message="Connecting")
 

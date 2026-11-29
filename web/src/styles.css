@@ -821,3 +821,52 @@ main {
   border-radius: 50%;
   display: inline-block;
 }
+
+/* Rooms ------------------------------------------------------------------------------------------ */
+.rooms {
+  display: grid;
+  grid-template-columns: minmax(200px, 260px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+@media (max-width: 720px) {
+  .rooms {
+    grid-template-columns: 1fr;
+  }
+}
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.room-list h3 {
+  margin: 10px 0 2px;
+  font-size: 13px;
+}
+.room-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+  width: 100%;
+}
+.room-item.active {
+  outline: 2px solid currentColor;
+}
+.room-form {
+  display: grid;
+  gap: 10px;
+}
+.room-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+.members {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  display: grid;
+  gap: 8px;
+}
