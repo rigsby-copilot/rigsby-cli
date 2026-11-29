@@ -16,6 +16,7 @@ C_KEY_CODE = 8
 CONTROL, OPTION, SHIFT, COMMAND = 1 << 18, 1 << 19, 1 << 17, 1 << 20
 FN_FLAG = 1 << 23  # NSEventModifierFlagFunction
 OTHER_MODIFIERS = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)  # shift, control, option, command
+USED_WITH_ANOTHER_KEY = "was used with another key"  # end of the cancel reason when the hold key was a modifier
 
 
 class FnHoldDetector:
@@ -36,10 +37,12 @@ class FnHoldDetector:
         clock: Callable[[], float],
         start_delay: float = 0.25,
         min_speech: float = 0.4,
+        key_name: str = "Fn",
     ):
         self.on_start, self.on_stop, self.on_cancel = on_start, on_stop, on_cancel
         self.schedule, self.clock = schedule, clock
         self.start_delay, self.min_speech = start_delay, min_speech
+        self.key_name = key_name  # in the cancel messages ("Right Ctrl" on Windows and Linux)
         self.held = False
         self.started = False
         self.spoiled = False
@@ -81,7 +84,7 @@ class FnHoldDetector:
             return
         self.spoiled = True
         if self.started:
-            self.on_cancel("Fn was used with another key")
+            self.on_cancel(f"{self.key_name} {USED_WITH_ANOTHER_KEY}")
 
     def fn_up(self) -> None:
         """Fn released (from an event, or noticed by polling the real key state)."""
@@ -91,7 +94,7 @@ class FnHoldDetector:
         if not self.started or self.spoiled:
             return
         if self.clock() - self._started_at < self.min_speech:
-            self.on_cancel("Hold Fn while you speak")
+            self.on_cancel(f"Hold {self.key_name} while you speak")
         else:
             self.on_stop()
 

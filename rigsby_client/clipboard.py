@@ -1,6 +1,6 @@
 """This laptop's clipboard (text), and sharing it with your other devices (server/rigsby_server/clipboard.py).
 
-Sharing is explicit: `rigsby clip`, or ⌃⌥C while Rigsby runs (`rigsby start`). Text another device
+Sharing is explicit: `rigsby clip`, or ⌃⌥C (macOS) / Ctrl+Alt+C (Windows, Linux) while Rigsby runs (`rigsby start`). Text another device
 sends lands on this clipboard while Rigsby runs here.
 """
 
@@ -22,6 +22,12 @@ def _tools() -> tuple[list[str], list[str]]:
     """(read command, write command) for this system."""
     if sys.platform == "darwin":
         return ["pbpaste"], ["pbcopy"]
+    if sys.platform == "win32":
+        shell = shutil.which("powershell") or shutil.which("pwsh") or "powershell"
+        utf8 = "[Console]::InputEncoding=[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        return ([shell, "-NoProfile", "-NonInteractive", "-Command", utf8 + "Get-Clipboard -Raw"],
+                [shell, "-NoProfile", "-NonInteractive", "-Command",
+                 utf8 + "Set-Clipboard -Value ([Console]::In.ReadToEnd())"])
     for read, write in ((["wl-paste", "--no-newline"], ["wl-copy"]),
                         (["xclip", "-selection", "clipboard", "-o"], ["xclip", "-selection", "clipboard"]),
                         (["xsel", "--clipboard", "--output"], ["xsel", "--clipboard", "--input"])):
@@ -40,7 +46,10 @@ def read() -> str:
     result = subprocess.run(command, capture_output=True, timeout=5, env=_env())
     if result.returncode != 0:
         raise ClipboardUnavailable(result.stderr.decode(errors="replace").strip() or "Couldn't read the clipboard.")
-    return result.stdout.decode("utf-8", errors="replace")
+    text = result.stdout.decode("utf-8", errors="replace")
+    if sys.platform == "win32" and text.endswith("\r\n"):
+        text = text[:-2]  # PowerShell ends its output with a newline
+    return text
 
 
 def write(text: str) -> None:

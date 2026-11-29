@@ -1,6 +1,6 @@
 [project]
 name = "rigsby"
-version = "0.3.0"
+version = "0.3.1"
 description = "Rigsby, your laptop and phone co-pilot: the `rigsby` command, voice, portal and rooms (talks to a Rigsby server)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -13,6 +13,7 @@ classifiers = [
     "Intended Audience :: End Users/Desktop",
     "Operating System :: MacOS",
     "Operating System :: POSIX :: Linux",
+    "Operating System :: Microsoft :: Windows",
     "Topic :: Utilities",
     "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
     "Programming Language :: Python :: 3",
@@ -37,6 +38,8 @@ voice = [
     "pyobjc-framework-applicationservices>=10 ; sys_platform == 'darwin'",
     "pyobjc-framework-cocoa>=10 ; sys_platform == 'darwin'",
     "sounddevice>=0.4",
+    # Windows and Linux (X11): hold Right Ctrl to talk, Ctrl+Alt+C to share the clipboard.
+    "pynput>=1.7 ; sys_platform != 'darwin'",
 ]
 whisper = [
     "faster-whisper>=1.0",

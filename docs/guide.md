@@ -72,7 +72,7 @@ Each run writes its screenshots and a `task.json` history on the server, in
 server stops after the current action). If the phone isn't connected, phone commands fail at once.
 
 
-## Voice: hold fn and speak (macOS)
+## Voice: hold fn and speak (macOS; Right Ctrl on Windows and Linux)
 
 ```
 rigsby start                             # --locale en-IN, --stt whisper, --reset-position, --no-voice
@@ -95,6 +95,14 @@ the phone exactly as selected (the panel shows "With selected text: …"). The a
 your command refers to it. Rigsby reads the selection with the Accessibility permission it already has; in apps
 that don't expose it, it presses ⌘C and then restores your clipboard. Password fields are never read.
 Note that the selection is sent to Claude along with your command.
+
+**Windows and Linux.** Fn never reaches the system there (the keyboard handles it), so you hold
+**Right Ctrl** instead: hold it, speak, release; **esc** while holding cancels (it also reaches the app in
+front). The same panel appears at the top right, with the same buttons. Speech is transcribed on this
+computer with Whisper. Install with `python3 install.py client` (answer yes to push-to-talk) or
+`pip install "rigsby[voice,whisper]"`; on Linux also install `python3-tk` for the panel and PortAudio
+(`libportaudio2`) for the microphone. Keys are seen everywhere on Windows and under X11; under Wayland only
+while an X11 app is in front. Selected text and browser triggers are macOS only.
 
 
 ## Rooms: work with other people's Rigsbys
@@ -186,7 +194,7 @@ Send text to the clipboards of your other devices that are online (laptops and t
 shared unless you ask, and the server only passes it on; it never stores it.
 
 - Laptop: `rigsby clip` sends this clipboard (`rigsby clip "text"` or `… | rigsby clip` sends that
-  instead), or press **⌃⌥C** while Rigsby runs (`rigsby start`).
+  instead), or press **⌃⌥C** (macOS) / **Ctrl+Alt+C** (Windows, Linux) while Rigsby runs (`rigsby start`).
 - Phone: **Send clipboard** in the app, the **Send clipboard** action on Rigsby's notification, the
   **Send to Rigsby** Quick Settings tile, or Share → **Send to Rigsby**. Android only lets an app read the
   clipboard while it is in front, so sending from the phone is always a tap.
@@ -252,7 +260,7 @@ While Rigsby runs (`rigsby start`) it also serves a local web page at **http://l
 - **Now**: what Rigsby is doing right now, as a conversation: your command, any selected text, each step
   on the phone, and the result. The panel's buttons (**Approve / Deny**, **Stop**, **Copy code**) work
   here too, you can type an answer when Rigsby asks something, and you can type a new command.
-  While the portal tab is in front, the on-screen panel stays hidden. Switch away and it comes back.
+  The on-screen panel keeps showing while the portal tab is in front.
   The panel's **Hide** button keeps progress updates off screen; it comes back by itself when Rigsby
   needs you (an approval, a question, a result or an error), and the portal always shows everything.
 - **History**: every run (voice, typed, browser prompts and `rigsby run`), searchable, with each step's
