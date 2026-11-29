@@ -67,7 +67,10 @@ def clean_passkey(passkey: str) -> str:
 
 
 def rooms_dir() -> Path:
-    return config.config_dir() / "rooms"
+    """The signed-in profile's rooms on this laptop (profile_store.py)."""
+    from rigsby_client import profile_store
+
+    return profile_store.data_dir("rooms")
 
 
 def member_file(email: str) -> str:

@@ -120,10 +120,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except (KeyboardInterrupt, EOFError):
         print()
         return 130
+    from rigsby_client import profile_store
+
+    returning = profile_store.saved(email.lower())
+    if existing is not None and existing.key_id != crypto.key_id(key):
+        _server_forgets(existing)   # the old key is replaced: the server needn't keep it
     save_settings(url, key, email.lower(), user_name)
     print(f"Signed in to {display_url(url)} as {email.lower()} (this laptop's fingerprint {crypto.key_id(key)}).")
     print(f"Your bots are called “{clean_user_name(user_name)} (rigsby)”.")
     print(f"Phone: {_phone_line(status)}")
+    if returning:
+        print(f"Welcome back: using the memory, rooms and jobs this laptop kept for {email.lower()}.")
+    elif existing is not None and existing.email and existing.email != email.lower():
+        print(f"Starting fresh for {email.lower()}; {existing.email}'s memory, rooms and jobs stay here as a backup.")
+    if returning:
+        _sync_memory(report=True)   # catch up with the profile's other devices now
     state = daemon.running()
     if state is not None:
         daemon.stop()
@@ -157,16 +168,43 @@ def _signed_in():
     return settings
 
 
+def _server_forgets(settings) -> bool:
+    """Ask the server to forget this laptop's key (`device.signout`); False if it couldn't be told."""
+    try:
+        link = ServerLink(settings)
+        link.sync_on_connect = False
+        link.connect()
+        try:
+            link.request("device.signout", {}, timeout=15)
+        finally:
+            link.close()
+        return True
+    except Exception as e:  # noqa: BLE001 - offline, or an older server: sign out here anyway
+        print(f"Couldn't tell the server ({e}); it lists this laptop until `rigsby-server unpair "
+              f"{settings.key_id}`, but the key is deleted here, so it can't connect with it.")
+        return False
+
+
 def cmd_signout(args: argparse.Namespace) -> int:
-    from rigsby_client import daemon
+    """Signs this laptop out: the server forgets it, its key and your Slack/GitHub/Atlas keys are
+    deleted. Your memory, rooms and jobs stay here as a backup for your profile only (profile_store.py)."""
+    from rigsby_client import connector_keys, daemon
 
     if daemon.stop():
         print("Stopped Rigsby.")
-    from rigsby_client import connector_keys
-
-    print("Signed this laptop out (its key is deleted)." if forget_settings() else "This laptop is not signed in.")
+    settings = load_settings()
+    if settings is None:
+        print("This laptop is not signed in.")
+        return 0
+    if _server_forgets(settings):
+        print("The server forgot this laptop.")
+    forget_settings()
+    print("Signed this laptop out (its key is deleted).")
     if connector_keys.forget():
         print("Deleted the Slack, GitHub and Atlas keys kept on this laptop.")
+    if settings.email:
+        print(f"Your memory, rooms and jobs stay on this laptop for {settings.email} only. Anyone else who "
+              f"signs in here starts fresh; signing in as {settings.email} again picks them up.")
     return 0
 
 

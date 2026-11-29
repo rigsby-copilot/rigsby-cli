@@ -48,7 +48,10 @@ DEFAULT_MODE = "acceptEdits"
 
 
 def jobs_dir() -> Path:
-    return config.config_dir() / "jobs"
+    """The signed-in profile's jobs on this laptop (profile_store.py)."""
+    from rigsby_client import profile_store
+
+    return profile_store.data_dir("jobs")
 
 
 def claude_binary() -> str | None:
