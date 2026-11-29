@@ -238,6 +238,9 @@ class DesktopListener:
             return 1
         ui_module.HOLD_KEY["label"] = KEY
         self.link = ServerLink(settings)
+        from rigsby_client.run_history import RunHistory
+
+        self.link.run_history = RunHistory()  # this laptop keeps the run history; the server relays it
 
         def on_state(connected: bool, message: str) -> None:
             print(("· " if connected else "! ") + message, flush=True)
