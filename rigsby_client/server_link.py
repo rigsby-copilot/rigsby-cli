@@ -32,7 +32,17 @@ from rigsby_core.models.task import Step, Task, TaskStatus
 from rigsby_core import crypto
 from rigsby_core.connection import CommandError, OperatorAuthError, OperatorError, OperatorUnreachable
 
-VERSION = "0.2.0"
+def _version() -> str:
+    """The installed `rigsby` package's version (sent in the handshake, for the server's logs)."""
+    from importlib import metadata
+
+    try:
+        return metadata.version("rigsby")
+    except metadata.PackageNotFoundError:
+        return "0.0.0+source"
+
+
+VERSION = _version()
 MAX_MESSAGE = 32 * 1024 * 1024
 STATUS_POLL_SECONDS = 5.0
 

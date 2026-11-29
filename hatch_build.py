@@ -35,6 +35,11 @@ class ServerUrlHook(BuildHookInterface):
 
     def initialize(self, version: str, build_data: dict) -> None:
         root = Path(self.root)
-        url = server_url(root)
-        (root / "rigsby_client" / "_build.py").write_text(
-            f'"""Written by client/hatch_build.py when the package was built."""\n\nSERVER_URL = {url!r}\n')
+        built = root / "rigsby_client" / "_build.py"
+        # Building the wheel from an sdist: keep the URL the sdist was made with (unless one is given).
+        if not ((root / "PKG-INFO").exists() and built.exists() and not os.environ.get(KEY, "").strip()):
+            url = server_url(root)
+            built.write_text(f'"""Written by client/hatch_build.py when the package was built."""\n\nSERVER_URL = {url!r}\n')
+        # A published package without the portal would have a blank Rooms/Memory page: refuse to build one.
+        if version != "editable" and not (root / "rigsby_client" / "portal" / "static" / "index.html").exists():
+            raise RuntimeError("The portal isn't built: run `cd client/web && npm ci && npm run build` first.")
