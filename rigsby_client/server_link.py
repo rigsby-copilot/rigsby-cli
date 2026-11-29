@@ -205,6 +205,8 @@ class ServerLink:
         self._state(True, f"Connected to {self.settings.url}")
         if self.sync_on_connect:
             threading.Thread(target=announce, args=(self,), daemon=True, name="rigsby-memory-sync").start()
+        if self.jobs is not None:
+            threading.Thread(target=self._catch_up_jobs, daemon=True, name="rigsby-jobs-catch-up").start()
 
     def _memory_conflict(self) -> None:
         if self.on_memory_conflict is not None:
@@ -294,10 +296,21 @@ class ServerLink:
         except ChannelClosed as e:
             raise ServerUnavailable(f"Lost the connection to the Rigsby server: {e}") from e
 
+    def _catch_up_jobs(self) -> None:
+        """Copies of the other laptops' jobs, for changes missed while this laptop was offline."""
+        try:
+            listing = self.request("jobs.list", {}, timeout=60) or {}
+        except Exception:  # noqa: BLE001 - an older server, or offline again
+            return
+        for job in listing.get("jobs") or []:
+            if isinstance(job, dict) and job.get("laptop") != self.settings.key_id and self.jobs is not None:
+                self.jobs.remember(job)
+
     def take_jobs(self, jobs) -> None:
         """Lets this laptop run Claude Code jobs (jobs.py) while this link lives; call before connecting."""
         self.jobs = jobs
         jobs.on_change = lambda job: self.notify("job.changed", {"job": job.to_json()})
+        self.on_job_changed = jobs.remember  # a copy of other laptops' jobs (jobs.attach adds to this)
 
     # --- from the server ------------------------------------------------------------------------------
 
