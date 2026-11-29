@@ -49,6 +49,7 @@ jobs:
         env:
           # The server `rigsby setup` uses without --server (a repository variable; the default otherwise).
           RIGSBY_SERVER_URL: ${{ vars.RIGSBY_SERVER_URL }}
+          RIGSBY_RELEASE: "1"   # refuse to build without the portal and its notices
         run: |
           uv build --no-sources --out-dir dist
           uvx twine check --strict dist/*
