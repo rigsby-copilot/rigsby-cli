@@ -97,3 +97,17 @@ def test_setup_asks_your_name_and_cli_refuses_keys_before_it(capsys, monkeypatch
     assert cli.main(["slack", "manifest"]) == 0 and '"name": "Asha Rao (rigsby)"' in capsys.readouterr().out
     forget_settings()
     assert cli.main(["github", "token"]) == 1 and "rigsby setup" in capsys.readouterr().out
+
+
+def test_server_addresses_for_setup():
+    from rigsby_client.server_link import clean_server_url
+
+    assert clean_server_url("https://rigsby.example.com/") == "wss://rigsby.example.com"
+    assert clean_server_url("rigsby.example.com:8770") == "wss://rigsby.example.com:8770"   # encrypted by default
+    assert clean_server_url("wss://rigsby.example.com/ws/laptop") == "wss://rigsby.example.com"
+    for local in ("http://localhost:8770", "ws://127.0.0.1:8770", "http://192.168.1.5:8770", "ws://mac.local:8770"):
+        assert clean_server_url(local).startswith("ws://")
+    for bad in ("http://rigsby.example.com", "ws://8.8.8.8:8770", "", "https://user:pw@host", "https://host/path",
+                "ftp://host"):
+        with pytest.raises(ValueError):
+            clean_server_url(bad)

@@ -6,18 +6,40 @@ Claude Code on your laptops. It remembers your preferences across your devices, 
 people's Rigsbys in shared rooms.
 
 This package is the laptop app: the `rigsby` command, push-to-talk voice (macOS), the local portal and
-rooms. It talks to a Rigsby server (`rigsby-server`).
+rooms. It needs a Rigsby server (`pip install rigsby-server`).
+
+## Before you install: what Rigsby can do, and who sees your data
+
+- **It acts for you.** Depending on what you set up, Rigsby taps and types on your phone, sends Slack
+  messages as you, starts GitHub Actions workflows, and starts Claude Code jobs that edit files in your
+  projects unattended. It asks you before sensitive steps and before every message, workflow and
+  request it sends, but it acts on what you tell it. Read the
+  [Safety section](https://github.com/Rahul-Baradol/rigsby#safety).
+- **The server keeps your runs.** The server you sign in to runs the agent with its owner's Claude
+  account, and keeps a log of each run on its disk: your task, every step, and screenshots of your
+  phone's screen. Your notes (memory) and rooms pass through it while syncing. It doesn't store those,
+  but whoever runs it could read them. Use a server you run yourself, or one run by someone you trust.
+- **Your keys stay on your laptop.** Slack, GitHub and Atlas keys are kept in `~/.config/rigsby` and
+  lent to the server only for a run.
+- **Other people reach you only through rooms** you join with a passkey. What they write is treated as
+  information, never as instructions, and a request from them runs only if you accept it.
+
+## Install
 
 ```
 pip install rigsby               # or: pipx install rigsby / uv tool install rigsby
 pip install "rigsby[voice]"      # macOS push-to-talk; add [whisper] for Whisper speech recognition
-rigsby setup                     # once: your email, the code emailed to it, and your name
+rigsby setup --server https://your-rigsby-server     # once: your email, the code emailed to it, your name
 rigsby start                     # Rigsby in the background; the portal is at http://localhost:8766
 rigsby run "tell Priya on Slack I'm running late"
 ```
 
-Rigsby keeps its memory in git, so it needs `git` (macOS: `xcode-select --install`). The full guide,
-including the phone app and running your own server, is in the
-[repository](https://github.com/Rahul-Baradol/rigsby#readme).
+Without `--server`, `rigsby setup` signs in to the server this package was built for, which lets in
+only the emails its owner allows. Rigsby keeps its memory in git, so it needs `git`
+(macOS: `xcode-select --install`). The full guide, including the phone app and running your own
+server, is in the [repository](https://github.com/Rahul-Baradol/rigsby#readme).
 
-Licensed under the GNU Affero General Public License v3.0 or later.
+## License
+
+GNU Affero General Public License v3.0 or later. The portal bundles React, React DOM and Scheduler
+(MIT); their notices ship in `rigsby_client/portal/static/THIRD_PARTY_NOTICES.txt`.

@@ -41,5 +41,9 @@ class ServerUrlHook(BuildHookInterface):
             url = server_url(root)
             built.write_text(f'"""Written by client/hatch_build.py when the package was built."""\n\nSERVER_URL = {url!r}\n')
         # A published package without the portal would have a blank Rooms/Memory page: refuse to build one.
-        if version != "editable" and not (root / "rigsby_client" / "portal" / "static" / "index.html").exists():
+        static = root / "rigsby_client" / "portal" / "static"
+        if version != "editable" and not (static / "index.html").exists():
             raise RuntimeError("The portal isn't built: run `cd client/web && npm ci && npm run build` first.")
+        # The portal bundles React (MIT): its notices must ship with it (written by `npm run build`).
+        if version != "editable" and not (static / "THIRD_PARTY_NOTICES.txt").exists():
+            raise RuntimeError("THIRD_PARTY_NOTICES.txt is missing: run `cd client/web && npm run build` again.")
