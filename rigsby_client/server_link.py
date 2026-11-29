@@ -189,6 +189,7 @@ class ServerLink:
         self.rooms = None  # rooms.py: only the background process takes part in rooms
         self.connector_keys = None  # () -> the Slack/GitHub/Atlas keys to lend a run (default: connector_keys.py)
         self.on_job_changed: Callable[[dict[str, Any]], None] | None = None  # a job changed on another laptop
+        self.on_signed_out: Callable[[], None] | None = None  # the server signed this laptop out (account.py)
 
     @classmethod
     def open(cls, settings: ServerSettings | None = None, sync: bool = True) -> "ServerLink":
@@ -250,7 +251,7 @@ class ServerLink:
 
         def loop() -> None:
             delay = 1.0
-            while not self._stop.is_set():
+            while not self._stop.is_set() and self.auto_reconnect:   # off once signed out by the server
                 if self.connected:
                     with self.connected_changed:
                         self.connected_changed.wait(5.0)
@@ -377,7 +378,14 @@ class ServerLink:
             threading.Thread(target=_set_clipboard, args=(self, sender, text), daemon=True,
                              name="rigsby-clipboard").start()
 
+    def _signed_out(self, reason: str) -> None:
+        _signed_out_impl(self, reason)
+
     def _event(self, name: str, p: dict[str, Any]) -> None:
+        if name == "account.signed_out":
+            threading.Thread(target=self._signed_out, args=(str(p.get("reason") or ""),), daemon=True,
+                             name="rigsby-signed-out").start()
+            return
         if name == "clip.received":
             self._clipboard_received(str(p.get("from") or "another device"), str(p.get("text") or ""))
             return
@@ -399,6 +407,18 @@ class ServerLink:
             run.ui.result(Step.from_json(p["step"]))
         elif name == "run.finished":
             run.finish(Task.from_json(p["task"]))
+
+
+def _signed_out_impl(link: "ServerLink", reason: str) -> None:
+    from rigsby_client import account
+
+    link.auto_reconnect = False   # its key is gone on the server too
+    account.signed_out_by_server(reason, link.settings.email)
+    if link.on_signed_out is not None:
+        try:
+            link.on_signed_out()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _set_clipboard(link: "ServerLink", sender: str, text: str) -> None:
