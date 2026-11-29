@@ -14,6 +14,15 @@ FN_KEY_CODE = 63
 ESCAPE_KEY_CODE = 53
 C_KEY_CODE = 8
 CONTROL, OPTION, SHIFT, COMMAND = 1 << 18, 1 << 19, 1 << 17, 1 << 20
+# Apps where ⌃C means "stop the running command" (terminals, and editors with a built-in terminal):
+# there it stays theirs and doesn't send the clipboard. A monitor can't hold keys back, so without
+# this every Ctrl-C in a terminal would also share the clipboard with your other devices.
+TERMINAL_APPS = frozenset({
+    "com.apple.Terminal", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.mitchellh.ghostty",
+    "org.alacritty", "io.alacritty", "net.kovidgoyal.kitty", "com.github.wez.wezterm", "co.zeit.hyper",
+    "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.todesktop.230313mzl4w4u92",  # Cursor
+    "com.jetbrains.intellij", "com.jetbrains.pycharm", "com.jetbrains.goland", "dev.zed.Zed",
+})
 FN_FLAG = 1 << 23  # NSEventModifierFlagFunction
 OTHER_MODIFIERS = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)  # shift, control, option, command
 
@@ -96,13 +105,22 @@ class FnHoldDetector:
             self.on_stop()
 
 
-def is_clip_shortcut(key_code: int, flags: int) -> bool:
-    """⌃⌥C: send this clipboard to your other devices."""
-    return key_code == C_KEY_CODE and flags & (CONTROL | OPTION) == CONTROL | OPTION and not flags & (SHIFT | COMMAND)
+def is_clip_shortcut(key_code: int, flags: int, front_app: str | None = None) -> bool:
+    """⌃C: send this clipboard to your other devices (copying is ⌘C on a Mac, so ⌃C is free),
+    except in a terminal-like app, where ⌃C stops the running command."""
+    return (key_code == C_KEY_CODE and flags & CONTROL and not flags & (OPTION | SHIFT | COMMAND)
+            and front_app not in TERMINAL_APPS)
+
+
+def front_app() -> str | None:
+    from AppKit import NSWorkspace
+
+    app = NSWorkspace.sharedWorkspace().frontmostApplication()
+    return str(app.bundleIdentifier()) if app is not None and app.bundleIdentifier() else None
 
 
 def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], None] | None = None) -> object:
-    """Routes global keyboard events into the detector (and ⌃⌥C to `on_clip_shortcut`). Returns the monitor handle."""
+    """Routes global keyboard events into the detector (and ⌃C to `on_clip_shortcut`). Returns the monitor handle."""
     from AppKit import NSEvent
 
     flags_changed_mask = 1 << 12  # NSEventMaskFlagsChanged
@@ -114,7 +132,7 @@ def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], 
             detector.escape()  # only reached when the Esc tap isn't installed (it drops Esc while Fn is held)
             return
         if (event.type() != flags_changed_type and on_clip_shortcut is not None and not event.isARepeat()
-                and is_clip_shortcut(event.keyCode(), event.modifierFlags())):
+                and is_clip_shortcut(event.keyCode(), event.modifierFlags(), front_app())):
             on_clip_shortcut()
             return
         if event.type() == flags_changed_type:
