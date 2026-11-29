@@ -165,6 +165,7 @@ class ServerLink:
         # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
         self.jobs = None
         self.rooms = None  # rooms.py: only the background process takes part in rooms
+        self.connector_keys = None  # () -> the Slack/GitHub/Atlas keys to lend a run (default: connector_keys.py)
         self.on_job_changed: Callable[[dict[str, Any]], None] | None = None  # a job changed on another laptop
 
     @classmethod
@@ -192,12 +193,14 @@ class ServerLink:
         except HandshakeError as e:
             ws.close()
             raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Sign in again: rigsby setup") from e
+        from rigsby_client import connector_keys
         from rigsby_client.memory_sync import MemoryHandlers, announce, open_repo
 
         memory = MemoryHandlers(self.memory_repo_factory or (lambda: open_repo(self.settings.email)),
                                 on_conflict=self._memory_conflict, rooms=self.rooms)
         peer = Peer(ws, self.settings.key, challenge, sending="up", receiving="down",
                     handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers(),
+                              "connectors.get": lambda p: (self.connector_keys or connector_keys.for_server)(),
                               **(self.jobs.handlers() if self.jobs is not None else {}),
                               **(self.rooms.handlers() if self.rooms is not None else {})},
                     on_event=self._event, on_close=self._closed)
