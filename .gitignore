@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+dist/
+.pytest_cache/
+.env
+# Built from web/ (npm run build) and shipped in the package; written by hatch_build.py.
+rigsby_client/portal/static/
+rigsby_client/_build.py
+rigsby_client/portal/package-lock.json
+web/node_modules/

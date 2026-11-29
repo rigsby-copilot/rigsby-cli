@@ -32,10 +32,11 @@ def test_server_url_is_fixed_at_build_time_and_overridable(monkeypatch):
 
 
 def test_build_hook_reads_env_then_dotenv_then_default(tmp_path, monkeypatch):
-    pkg = tmp_path / "client"
+    pkg = tmp_path / "rigsby-cli"
     pkg.mkdir()
+    (tmp_path / ".env").write_text("RIGSBY_SERVER_URL=https://outside.example\n")   # not this repository's
     assert hatch_build.server_url(pkg) == hatch_build.DEFAULT
-    (tmp_path / ".env").write_text("SECRET=x\nexport RIGSBY_SERVER_URL='https://a.example'\n")
+    (pkg / ".env").write_text("SECRET=x\nexport RIGSBY_SERVER_URL='https://a.example'\n")
     assert hatch_build.server_url(pkg) == "https://a.example"
     monkeypatch.setenv("RIGSBY_SERVER_URL", "https://b.example")
     assert hatch_build.server_url(pkg) == "https://b.example"

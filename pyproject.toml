@@ -46,12 +46,14 @@ whisper = [
 dev = ["pytest>=8", "hatchling"]  # hatchling: tests import hatch_build.py
 
 [project.urls]
-Homepage = "https://github.com/Rahul-Baradol/rigsby"
-Source = "https://github.com/Rahul-Baradol/rigsby"
-Issues = "https://github.com/Rahul-Baradol/rigsby/issues"
+Homepage = "https://github.com/rigsby-copilot"
+Source = "https://github.com/rigsby-copilot/rigsby-cli"
+Issues = "https://github.com/rigsby-copilot/rigsby-cli/issues"
 
 [tool.uv.sources]
-rigsby-core = { workspace = true }
+# For development and CI: rigsby-core from its repository's main branch. Published packages depend on the
+# PyPI release instead (`dependencies` above); these sources never reach PyPI.
+rigsby-core = { git = "https://github.com/rigsby-copilot/rigsby-core", branch = "main" }
 
 [build-system]
 requires = ["hatchling>=1.27"]

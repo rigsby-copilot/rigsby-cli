@@ -1,7 +1,8 @@
 # rigsby
 
-[Rigsby](https://github.com/Rahul-Baradol/rigsby) is your laptop and phone co-pilot. Tell it what to do,
-by typing or by voice, and it does it: on your Android phone, in Slack, in GitHub Actions, or with
+[Rigsby](https://github.com/rigsby-copilot) is your laptop and phone co-pilot. Tell it what to do,
+by typing or by voice, and it does it: on your Android phone (with the
+[Rigsby Android](https://github.com/rigsby-copilot/rigsby-android) app), in Slack, in GitHub Actions, or with
 Claude Code on your laptops. It remembers your preferences across your devices, and it works with other
 people's Rigsbys in shared rooms.
 
@@ -14,7 +15,7 @@ rooms. It needs a Rigsby server (`pip install rigsby-server`).
   messages as you, starts GitHub Actions workflows, and starts Claude Code jobs that edit files in your
   projects unattended. It asks you before sensitive steps and before every message, workflow and
   request it sends, but it acts on what you tell it. Read the
-  [Safety section](https://github.com/Rahul-Baradol/rigsby#safety).
+  [Safety section](https://github.com/rigsby-copilot/rigsby-cli/blob/main/docs/guide.md#safety).
 - **The server keeps your runs.** The server you sign in to runs the agent with its owner's Claude
   account, and keeps a log of each run on its disk: your task, every step, and screenshots of your
   phone's screen. Your notes (memory) and rooms pass through it while syncing. It doesn't store those,
@@ -37,7 +38,8 @@ rigsby run "tell Priya on Slack I'm running late"
 Without `--server`, `rigsby setup` signs in to the server this package was built for, which lets in
 only the emails its owner allows. Rigsby keeps its memory in git, so it needs `git`
 (macOS: `xcode-select --install`). The full guide, including the phone app and running your own
-server, is in the [repository](https://github.com/Rahul-Baradol/rigsby#readme).
+server, is in the [guide](https://github.com/rigsby-copilot/rigsby-cli/blob/main/docs/guide.md); the phone app is
+[rigsby-android](https://github.com/rigsby-copilot/rigsby-android).
 
 ## License
 

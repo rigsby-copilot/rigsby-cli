@@ -1,6 +1,6 @@
 """Build hook: fixes the Rigsby server's URL into the package (rigsby_client/_build.py).
 
-The URL comes from RIGSBY_SERVER_URL in the environment, else from RIGSBY_SERVER_URL in the repository's
+The URL comes from RIGSBY_SERVER_URL in the environment, else from RIGSBY_SERVER_URL in this repository's
 .env, else the default (https://server.rigsby.rahulbaradol.in). Only that one key is read from .env.
 """
 
@@ -18,7 +18,7 @@ DEFAULT = "https://server.rigsby.rahulbaradol.in"
 def server_url(root: Path) -> str:
     if url := os.environ.get(KEY, "").strip():
         return url
-    for env_file in (root / ".env", root.parent / ".env"):
+    for env_file in (root / ".env",):
         try:
             lines = env_file.read_text().splitlines()
         except OSError:
