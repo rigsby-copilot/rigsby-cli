@@ -53,8 +53,15 @@ def status_text(job: dict[str, Any]) -> str:
     return f"{status} {ago(job.get('finished_at') or time.time())} ago"
 
 
+def ran_on(job: dict[str, Any]) -> str:
+    """The laptop that runs it, marked when it's offline (its status is then the last one known)."""
+    name = str(job.get("laptop_name") or "")
+    return name + (" (offline)" if job.get("laptop_online") is False else "")
+
+
 def job_line(job: dict[str, Any]) -> str:
-    return f"{job['id']}  {status_text(job):<18} {job.get('laptop_name', ''):<14} {summary(job, 56)}"
+    by = f"from {job.get('created_by')}" if job.get("created_by") else ""
+    return f"{job['id']}  {status_text(job):<18} {ran_on(job):<14} {by:<16} {summary(job, 48)}"
 
 
 def print_list(listing: dict[str, Any]) -> None:
@@ -73,7 +80,7 @@ def print_list(listing: dict[str, Any]) -> None:
 
 
 def print_job(job: dict[str, Any]) -> None:
-    print(f"Job {job['id']} on {job.get('laptop_name') or 'a laptop'}: {status_text(job)}")
+    print(f"Job {job['id']} on {ran_on(job) or 'a laptop'}: {status_text(job)}")
     print(f"  From:    {job.get('created_by') or '?'}")
     print(f"  Folder:  {job.get('folder')}")
     if job.get("run_at"):

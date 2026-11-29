@@ -1,5 +1,9 @@
 """Claude Code jobs on this laptop (rigsby_core/models/job.py).
 
+Every laptop also keeps a copy of the jobs on your other laptops (others.json), from the changes the
+server passes on and from the full list it fetches on connecting, so the whole job list, with which
+device triggered each job and which one runs it, shows on every device even while a laptop is offline.
+
 A laptop takes jobs only if it has Claude Code: `claude` is installed and `claude auth status` says it
 is signed in. No access, no jobs. The server asks when a job is created and stores nothing; this
 laptop keeps its jobs in config_dir()/jobs/jobs.json (0600), with each run's output in <id>.log, and
@@ -14,7 +18,7 @@ in the job's folder. acceptEdits lets Claude edit files there; anything else tha
 
     server -> laptop   jobs.access                          -> {available, reason, active}
                        job.add {prompt, folder?, run_at? | when?, created_by?}  -> job   (when: "18:30", "in 2h", local time)
-                       jobs.list                            -> [job]
+                       jobs.list                            -> [job]   (its own, then its copies of others')
                        job.cancel {id}                      -> job
     laptop -> server   event job.changed {job}              (the server passes it on)
 """
@@ -37,6 +41,7 @@ from rigsby_core.models.job import (ACTIVE, CANCELLED, DONE, FAILED, FINISHED, I
                                     MAX_RESULT, QUEUED, RUNNING, Job, parse_when, tail)
 
 MAX_FINISHED = 100
+MAX_OTHERS = 300            # copies of other laptops' jobs kept here
 ACCESS_TTL = 300.0          # re-check Claude Code access at most this often
 JOB_TIMEOUT = 4 * 3600.0    # a job that runs longer is stopped
 DEFAULT_MODE = "acceptEdits"
@@ -87,6 +92,7 @@ class LaptopJobs:
         self._lock = threading.RLock()
         self._wake = threading.Condition(self._lock)
         self._jobs: dict[str, Job] = {}
+        self._others: dict[str, dict[str, Any]] = {}  # other laptops' jobs (job["laptop"] says whose)
         self._proc: subprocess.Popen | None = None
         self._running_id: str | None = None
         self._stop = threading.Event()
@@ -109,10 +115,19 @@ class LaptopJobs:
     def path(self) -> Path:
         return self.directory / "jobs.json"
 
+    @property
+    def others_path(self) -> Path:
+        return self.directory / "others.json"
+
     def log_path(self, job_id: str) -> Path:
         return self.directory / f"{job_id}.log"
 
     def _load(self) -> None:
+        try:
+            others = json.loads(self.others_path.read_text())
+            self._others = {str(j["id"]): j for j in others if isinstance(j, dict) and j.get("id")}
+        except (OSError, ValueError, TypeError, KeyError):
+            self._others = {}
         try:
             items = json.loads(self.path.read_text())
         except (OSError, ValueError):
@@ -139,8 +154,41 @@ class LaptopJobs:
             json.dump([j.to_json() for j in self._jobs.values()], f, indent=1)
         os.replace(tmp, self.path)
 
+    def remember(self, job: dict[str, Any]) -> bool:
+        """A job on another laptop (from the server): keep the newest copy. False if it isn't kept
+        (it's one of ours, or older than the copy we have)."""
+        job_id = str(job.get("id") or "")
+        if not job_id or not job.get("laptop"):
+            return False
+        with self._lock:
+            if job_id in self._jobs:
+                return False
+            have = self._others.get(job_id)
+            if have is not None and float(have.get("updated_at") or 0) > float(job.get("updated_at") or 0):
+                return False
+            self._others[job_id] = {k: v for k, v in job.items() if k != "laptop_online"}
+            if len(self._others) > MAX_OTHERS:
+                oldest = sorted(self._others.values(), key=lambda j: float(j.get("updated_at") or 0))
+                for old in oldest[: len(self._others) - MAX_OTHERS]:
+                    self._others.pop(str(old["id"]), None)
+            self._save_others()
+            return True
+
+    def _save_others(self) -> None:
+        self.directory.mkdir(parents=True, exist_ok=True)
+        tmp = self.others_path.with_suffix(".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(list(self._others.values()), f, indent=1)
+        os.replace(tmp, self.others_path)
+
+    def others(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(j) for j in self._others.values()]
+
     def _changed(self, job: Job) -> None:
         """Call with the lock held."""
+        job.updated_at = time.time()
         if job.status in FINISHED and not job.finished_at:
             job.finished_at = time.time()
         self._save()
@@ -191,7 +239,8 @@ class LaptopJobs:
         return job.to_json()
 
     def h_list(self, p: dict[str, Any]) -> list[dict[str, Any]]:
-        return [j.to_json() for j in self.list()]
+        """Our jobs (no "laptop": the server fills it in), then our copies of the other laptops' jobs."""
+        return [j.to_json() for j in self.list()] + self.others()
 
     def h_cancel(self, p: dict[str, Any]) -> dict[str, Any]:
         job = self.cancel(str(p.get("id") or ""))
@@ -387,8 +436,13 @@ def attach(link, on_any_change: Callable[[], None] | None = None) -> LaptopJobs:
     jobs = LaptopJobs()
     link.take_jobs(jobs)
     report = jobs.on_change
-    if on_any_change is not None:
-        link.on_job_changed = lambda _job: on_any_change()
+
+    def other_changed(job: dict[str, Any]) -> None:
+        jobs.remember(job)
+        if on_any_change is not None:
+            on_any_change()
+
+    link.on_job_changed = other_changed
 
     def on_change(job: Job) -> None:
         if on_any_change is not None:
