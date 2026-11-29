@@ -290,3 +290,102 @@ def test_detach_stops_recording_immediately_and_keeps_audio(monkeypatch):
     recording = r.detach()
     assert not r.recording
     assert recording.finish().size == 160
+
+
+# Windows / Linux keys (voice/keys.py) ----------------------------------------------------------
+
+from rigsby_client.voice.keys import ALT, C, CTRL, ESC, HOLD, OTHER, SHIFT, KeyRouter  # noqa: E402
+
+
+class _Detector:
+    def __init__(self):
+        self.events = []
+
+    def fn_down(self):
+        self.events.append("down")
+
+    def fn_up(self):
+        self.events.append("up")
+
+    def escape(self):
+        self.events.append("esc")
+
+    def other_input(self):
+        self.events.append("other")
+
+
+def _router():
+    detector, clips = _Detector(), []
+    router = KeyRouter(detector, on_clip_shortcut=lambda: clips.append(1), dispatch=lambda fn: fn())
+    return router, detector.events, clips
+
+
+def test_right_ctrl_hold_ignores_key_repeat():
+    router, events, _ = _router()
+    for _ in range(5):
+        router.press(HOLD)  # key repeat while held
+    router.release(HOLD)
+    assert events == ["down", "up"]
+
+
+def test_other_keys_while_held_spoil_and_esc_cancels():
+    router, events, _ = _router()
+    router.press(OTHER)
+    router.release(OTHER)
+    router.press(HOLD)
+    router.press(ESC)
+    router.press(OTHER)
+    router.release(HOLD)
+    assert events == ["down", "esc", "other", "up"]
+
+
+def test_ctrl_alt_c_sends_the_clipboard_once_per_press():
+    router, _, clips = _router()
+    router.press(CTRL)
+    router.press(ALT)
+    router.press(C)
+    router.press(C)  # repeat
+    router.release(C)
+    router.press(C)
+    assert clips == [1, 1]
+    router.press(SHIFT)
+    router.release(C)
+    router.press(C)
+    assert clips == [1, 1]  # Ctrl+Alt+Shift+C is something else
+
+
+def test_ctrl_alt_c_with_right_ctrl_works_and_cancels_listening():
+    router, events, clips = _router()
+    router.press(HOLD)
+    router.press(ALT)
+    router.press(C)
+    assert clips == [1] and events == ["down", "other", "other"]
+
+
+def test_c_alone_or_ctrl_c_does_nothing():
+    router, _, clips = _router()
+    router.press(C)
+    router.release(C)
+    router.press(CTRL)
+    router.press(C)
+    assert clips == []
+
+
+def test_hold_key_name_in_cancel_messages():
+    events = []
+    d = FnHoldDetector(on_start=lambda: None, on_stop=lambda: None, on_cancel=events.append,
+                       schedule=lambda delay, fn: fn(), clock=lambda: 0.0, key_name="Right Ctrl")
+    d.fn_down()
+    d.fn_up()
+    assert events == ["Hold Right Ctrl while you speak"]
+
+
+def test_desktop_loop_runs_calls_and_timers_in_order():
+    from rigsby_client.voice.desktop import Loop
+
+    loop, seen = Loop(), []
+    loop.call_later(0.05, lambda: (seen.append("later"), loop.stop()))
+    loop.call_after(seen.append, "now")
+    loop.call_after(lambda: 1 / 0)  # an error doesn't stop the loop
+    loop.run()
+    assert seen == ["now", "later"]

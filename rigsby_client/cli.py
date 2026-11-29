@@ -238,7 +238,7 @@ def _start_options(args: argparse.Namespace) -> list[str]:
 def cmd_start(args: argparse.Namespace) -> int:
     from rigsby_client import daemon
 
-    if args.reset_position:
+    if args.reset_position and sys.platform == "darwin":
         from rigsby_client.voice.overlay import _position_file
 
         _position_file().unlink(missing_ok=True)
@@ -273,6 +273,22 @@ def _run_foreground(args: argparse.Namespace) -> int:
             listener = Listener
         except ImportError as e:
             print(f"Voice is off: it needs the voice extras (python3 install.py client). ({e})", flush=True)
+    elif not args.no_voice:
+        # Windows and Linux: hold Right Ctrl to talk, Ctrl+Alt+C to share the clipboard (voice/desktop.py).
+        try:
+            import faster_whisper  # noqa: F401
+            import pynput  # noqa: F401
+            import sounddevice  # noqa: F401
+
+            from rigsby_client.voice.desktop import DesktopListener
+
+            def listener(**kwargs):
+                return DesktopListener(whisper_model=kwargs["whisper_model"], claude_model=kwargs["claude_model"],
+                                       max_steps=kwargs["max_steps"], portal_port=kwargs["portal_port"],
+                                       heartbeat=kwargs["heartbeat"])
+        except (ImportError, OSError) as e:  # OSError: sounddevice without the PortAudio library
+            print("Voice and the Ctrl+Alt+C clipboard shortcut are off: they need the voice extras "
+                  f"(python3 install.py client, or pip install \"rigsby[voice,whisper]\"). ({e})", flush=True)
     heartbeat = daemon.Heartbeat("voice" if listener else "background", _start_options(args))
     try:
         if listener is None:

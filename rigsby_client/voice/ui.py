@@ -12,6 +12,9 @@ from typing import Callable, Protocol
 from rigsby_core.models.decision import Decision
 from rigsby_core.models.task import Step
 
+# The push-to-talk key as the panels name it: "fn" on macOS; the Windows/Linux listener sets "Right Ctrl".
+HOLD_KEY = {"label": "fn"}
+
 APPROVAL_TIMEOUT = 180.0
 ANSWER_TIMEOUT = 180.0
 
@@ -111,14 +114,14 @@ class OverlayUI:
         return verdict[0]
 
     def ask(self, question: str) -> str:
-        """Shows the question; the user answers by holding Fn and speaking (see deliver_answer)."""
+        """Shows the question; the user answers by holding the push-to-talk key and speaking (see deliver_answer)."""
         self.log(f"  ?  {question}")
         self._answer = []
         self._answered.clear()
         if self.hub is not None:
             self.hub.set_waiting("question", question)
         self.surface.show(
-            "Rigsby asks", f"{question}\n\nHold fn and say your answer, or type it in the portal.", tone="warn",
+            "Rigsby asks", f"{question}\n\nHold {HOLD_KEY['label']} and say your answer, or type it in the portal.", tone="warn",
             buttons=[Button("Skip", lambda: self.deliver_answer("")), self.stop_button()],
         )
         self._wait(self._answered, ANSWER_TIMEOUT)

@@ -122,6 +122,11 @@ def install_client() -> None:
         if ask("Also install Whisper speech recognition (larger download; Apple's recogniser is used without it)?",
                default=False):
             extras.append("whisper")
+    elif platform.system() in ("Windows", "Linux"):
+        # Push-to-talk here (hold Right Ctrl) transcribes with Whisper, and Ctrl+Alt+C shares the clipboard.
+        if ask("Install push-to-talk (hold Right Ctrl, transcribed with Whisper on this computer) and the "
+               "Ctrl+Alt+C clipboard shortcut?", default=True):
+            extras += ["voice", "whisper"]
     spec = "." + (f"[{','.join(extras)}]" if extras else "")
     if shutil.which("git") is None:
         say("\n   Note: git is not installed; Rigsby keeps its memory in a git repository. "

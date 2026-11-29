@@ -25,7 +25,7 @@ and anything that changes state must come from the portal's own origin with a JS
     GET  /api/rooms/requests   {"incoming", "outgoing"}: requests for you and yours, with their status
     POST /api/rooms/requests/<request id>/reply {"status": accepted|declined|done|failed, "text"?}
     GET  /api/rooms/<id>/conflict, POST /api/rooms/<id>/resolve {"text"}: collaboration.md changed on two devices
-    POST /api/presence         {"focused"}: the portal tab is focused (hides the overlay)
+    POST /api/presence         {"focused"}: the portal tab is focused (shown in the state)
     POST /api/buttons/<id>     press a button on the current panel
     POST /api/run              {"objective"}: start a run
     POST /api/answer           {"text"}: answer Rigsby's question

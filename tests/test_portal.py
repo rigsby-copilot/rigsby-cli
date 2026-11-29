@@ -50,34 +50,16 @@ def test_panel_is_mirrored_and_buttons_work_from_the_portal():
     assert not hub.press(panel["buttons"][0]["id"])  # stale buttons do nothing
 
 
-def test_overlay_hidden_while_portal_focused_and_restored_after():
+def test_overlay_still_shows_while_portal_focused():
     clock = Clock()
     hub, overlay = Hub(clock=clock), FakeOverlay()
     surface = MirrorSurface(overlay, hub, clock=clock)
     hub.presence(True)
-    assert overlay.calls == [("hide",)]
+    assert hub.snapshot()[1]["portal_focused"] is True
     surface.show("Rigsby asks", "Which account?", tone="warn")
     surface.set_title("Rigsby asks!")
-    assert overlay.calls == [("hide",)]  # nothing shown on screen while the portal is in front
+    assert overlay.calls == [("show", "Rigsby asks", None), ("title", "Rigsby asks!")]
     assert hub.snapshot()[1]["panel"]["title"] == "Rigsby asks!"
-    clock.now += PRESENCE_TTL + 1  # heartbeats stopped (tab closed or browser in the background)
-    hub.check_presence()
-    assert overlay.calls[-1] == ("show", "Rigsby asks!", None)
-
-
-def test_blur_restores_with_remaining_time_and_expired_panels_stay_hidden():
-    clock = Clock()
-    hub, overlay = Hub(clock=clock), FakeOverlay()
-    surface = MirrorSurface(overlay, hub, clock=clock)
-    hub.presence(True)
-    surface.show("Done", "code 123456", tone="ok", hide_after=20)
-    clock.now += 5
-    hub.presence(False)
-    assert overlay.calls[-1] == ("show", "Done", 15)
-    hub.presence(True)
-    clock.now += 30
-    hub.presence(False)
-    assert overlay.calls[-1] == ("hide",)
 
 
 def test_run_lifecycle_through_overlay_ui():
@@ -267,16 +249,6 @@ def test_hide_keeps_progress_off_screen_until_rigsby_needs_you():
     assert overlay.calls[-1] == ("show", "Step 3", None)       # and stays until hidden again
 
 
-def test_hidden_panel_is_not_restored_when_portal_loses_focus():
-    hub, overlay = Hub(), FakeOverlay()
-    surface = MirrorSurface(overlay, hub)
-    surface.show("Step 1", "", tone="busy")
-    surface.user_hide()
-    hub.presence(True)
-    hub.presence(False)
-    assert overlay.calls[-1] == ("hide",)
-
-
 def test_memory_conflict_is_shown_and_resolved_in_the_portal(server):
     assert call(server, "GET", "/api/memory/conflict")[0] == 404
     server.backend.conflict = {"ours": "- a\n", "theirs": "- b\n", "base": "", "merged": "<<<<<<< x\n- a\n"}
@@ -308,3 +280,12 @@ def test_a_job_change_anywhere_tells_the_portal_to_reload_jobs(monkeypatch):
     laptop_jobs.on_change(Job.new("here"))         # and one on this laptop
     assert hub.snapshot()[1]["jobs_version"] == state["jobs_version"] + 2
     laptop_jobs.stop()
+
+
+def test_windows_clipboard_uses_powershell(monkeypatch):
+    from rigsby_client import clipboard
+
+    monkeypatch.setattr(clipboard.sys, "platform", "win32")
+    monkeypatch.setattr(clipboard.shutil, "which", lambda name: None)
+    read, write = clipboard._tools()
+    assert "Get-Clipboard -Raw" in read[-1] and "Set-Clipboard" in write[-1]

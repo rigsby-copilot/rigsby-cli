@@ -2,7 +2,8 @@
 
 `rigsby start` launches `rigsby start --foreground` as a detached process (its own session, output to
 config_dir()/daemon/rigsby.log) and returns. That process keeps the connection to the server, answers
-memory syncs, serves the portal and, on macOS with the voice extras, listens for push-to-talk. It
+memory syncs, serves the portal and, with the voice extras, listens for push-to-talk (macOS: hold Fn,
+voice/listener.py; Windows and Linux: hold Right Ctrl, voice/desktop.py). It
 describes itself in config_dir()/daemon/state.json (`Heartbeat`), which `rigsby status` reads; a state
 file whose process is gone is stale and ignored. `rigsby stop` sends SIGTERM (SIGKILL after a wait).
 """
@@ -38,6 +39,18 @@ def log_path() -> Path:
 
 
 def _alive(pid: int) -> bool:
+    if sys.platform == "win32":  # os.kill(pid, 0) would end the process there
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            return bool(kernel32.GetExitCodeProcess(handle, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
@@ -86,6 +99,14 @@ class Heartbeat:
             pass
 
 
+def _detached() -> dict:
+    """Popen options that keep the background process running after this terminal closes."""
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+        return {"creationflags": flags}
+    return {"start_new_session": True}
+
+
 def spawn(args: list[str]) -> tuple[int | None, str]:
     """Starts the background process with these `rigsby start` options; (pid, message)."""
     daemon_dir().mkdir(parents=True, exist_ok=True)
@@ -94,7 +115,7 @@ def spawn(args: list[str]) -> tuple[int | None, str]:
         log.flush()
         proc = subprocess.Popen([sys.executable, "-m", "rigsby_client", "start", "--foreground", *args],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                start_new_session=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})
+                                env={**os.environ, "PYTHONUNBUFFERED": "1"}, **_detached())
     deadline = time.monotonic() + START_WAIT_S
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -117,7 +138,7 @@ def stop() -> bool:
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.2)
     if _alive(pid):
-        os.kill(pid, signal.SIGKILL)
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))  # Windows has no SIGKILL; SIGTERM ends it there
         time.sleep(0.2)
     state_path().unlink(missing_ok=True)
     return True
@@ -131,7 +152,7 @@ def tail_log(lines: int = 15) -> str:
 
 
 def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
-    """The background process without voice (not macOS, or the voice extras aren't installed):
+    """The background process without voice (--no-voice, or the voice extras aren't installed):
     the server connection, memory sync and the portal."""
     import webbrowser
 

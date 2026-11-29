@@ -2,7 +2,7 @@
 
 `Hub` holds what Rigsby is doing right now (phase, the panel it shows, the current run) and
 lets portal clients wait for changes. `MirrorSurface` sits in front of the overlay: every
-panel goes to the hub too, and while the portal tab has focus the overlay stays hidden.
+panel goes to the hub too. The overlay shows whether or not the portal tab has focus.
 No AppKit here, so it is unit-tested.
 """
 
@@ -193,8 +193,7 @@ QUIET_TONES = {"busy"}
 
 
 class MirrorSurface:
-    """The overlay plus the portal: shows every panel on both, and keeps the overlay hidden
-    while the portal tab is focused (bringing back what it would show when focus leaves).
+    """The overlay plus the portal: shows every panel on both, also while the portal tab is focused.
     The overlay's Hide button keeps progress updates off screen until something needs the user."""
 
     def __init__(self, overlay, hub: Hub, clock: Callable[[], float] = time.monotonic):
@@ -205,7 +204,6 @@ class MirrorSurface:
         self._token = 0
         self._last: tuple[str, str, str, list[Button], float | None] | None = None  # (..., deadline)
         self.user_hidden = False
-        hub.on_focus_change = self.focus_changed
         if hasattr(overlay, "on_user_hide"):
             overlay.on_user_hide = self.user_hide
 
@@ -217,11 +215,7 @@ class MirrorSurface:
     def _overlay_allows(self, tone: str) -> bool:
         if tone not in QUIET_TONES:
             self.user_hidden = False  # needs the user: bring the panel back
-        return not self.user_hidden and not self.suppressed
-
-    @property
-    def suppressed(self) -> bool:
-        return self.hub.snapshot()[1]["portal_focused"]
+        return not self.user_hidden
 
     def show(self, title: str, body: str = "", *, tone: str = "info",
              buttons: list[Button] | None = None, hide_after: float | None = None) -> None:
@@ -244,7 +238,7 @@ class MirrorSurface:
             if self._last is not None:
                 self._last = (title, *self._last[1:])
         self.hub.set_panel_title(title)
-        if not self.suppressed and not self.user_hidden:
+        if not self.user_hidden:
             self.overlay.set_title(title)
 
     def hide(self) -> None:
@@ -260,20 +254,6 @@ class MirrorSurface:
                 return
             self._last = None
         self.hub.set_panel(None)
-
-    def focus_changed(self, focused: bool) -> None:
-        if focused:
-            self.overlay.hide()
-            return
-        with self._lock:
-            last = self._last
-        if last is None or self.user_hidden:
-            return
-        title, body, tone, buttons, deadline = last
-        remaining = None if deadline is None else deadline - self.clock()
-        if remaining is not None and remaining <= 0:
-            return
-        self.overlay.show(title, body, tone=tone, buttons=buttons, hide_after=remaining)
 
     def __getattr__(self, name: str):  # anything else (e.g. reset_position) goes to the overlay
         return getattr(self.overlay, name)

@@ -21,7 +21,7 @@ from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_core.models.task import TaskStatus, recap
 from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
-from rigsby_client.voice.hotkey import (FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
+from rigsby_client.voice.hotkey import (USED_WITH_ANOTHER_KEY, FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
                                         install_fn_monitor)
 from rigsby_client.voice.overlay import Overlay, copy_to_clipboard, play
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
@@ -320,7 +320,7 @@ class Listener:
         if self.recorder.recording:
             threading.Thread(target=self.recorder.detach().finish, daemon=True).start()
         self.hub.set_phase("running" if self.busy else "idle")
-        if reason.startswith("Fn was used"):
+        if reason.endswith(USED_WITH_ANOTHER_KEY):
             if not self.busy:
                 self.overlay.hide()
         elif reason == "Cancelled":
