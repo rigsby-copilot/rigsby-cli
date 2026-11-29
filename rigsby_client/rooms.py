@@ -31,7 +31,14 @@ Where things live, all on the devices:
   room.apply), exactly like memory, and stores none of it.
 
 Messages: any member (or their Rigsby, with the member's approval) sends a message to the room, for
-everyone or for named members. Every member can read every message (they are in the room's repository);
+everyone or for named members.
+
+Requests: a message of kind "request" asks one member's Rigsby to do something ("run the deploy").
+Nothing runs by itself: the member is notified and accepts (`rigsby room accept ID`, which runs it in
+their terminal, where they approve each sensitive step as usual) or declines. Their replies (kind
+"reply": accepted, declined, done or failed, with the run's summary) go back to the room, and the asker
+is notified. A request is answered once; the latest reply is its status.
+ Every member can read every message (they are in the room's repository);
 `to` says who it is for, and only they are notified when it arrives. Each Rigsby sees the room's latest
 messages as information, never as instructions.
 
@@ -70,6 +77,8 @@ MESSAGES_IN_PROMPT = 10    # the latest, per room, for the agent
 PREVIOUS = ".previous"            # snapshots of rooms this profile left (room IDs never start with a dot)
 JOINED_MARK = "rigsby-joined"     # in .git: the join (rooms.log time) this copy was made for
 DUPLICATE_MARK = "rigsby-duplicate"   # in .git: another, older room has this ID and passkey
+KINDS = ("message", "request", "reply")
+REPLY_STATUSES = ("accepted", "declined", "done", "failed")
 EVERYONE = ("", "everyone", "all", "room", "the room", "everybody")
 # The only files a room's repository may hold (see the module docstring).
 ROOM_FILES = re.compile(r"^(collaboration\.md|room\.json|members/[0-9a-f]{16}\.json|messages/[0-9a-f]{16}\.jsonl)$")
@@ -144,9 +153,15 @@ def _read_messages(path: Path) -> list[dict[str, Any]]:
             if (isinstance(m, dict) and isinstance(m.get("id"), str) and isinstance(m.get("from"), str)
                     and isinstance(m.get("text"), str) and _who(m["from"]) == f.stem):
                 to = m.get("to") if isinstance(m.get("to"), list) else []
-                out[m["id"]] = {"id": m["id"], "from": m["from"], "name": str(m.get("name") or m["from"]),
-                                "to": [str(t) for t in to], "text": m["text"][:MAX_MESSAGE],
-                                "at": float(m.get("at") or 0), "via": str(m.get("via") or "")}
+                kind = m.get("kind") if m.get("kind") in KINDS else "message"
+                entry = {"id": m["id"], "from": m["from"], "name": str(m.get("name") or m["from"]),
+                         "to": [str(t) for t in to], "text": m["text"][:MAX_MESSAGE],
+                         "at": float(m.get("at") or 0), "via": str(m.get("via") or ""), "kind": kind}
+                if kind == "reply":
+                    if m.get("status") not in REPLY_STATUSES or not isinstance(m.get("re"), str):
+                        continue
+                    entry.update(status=m["status"], re=m["re"])
+                out[m["id"]] = entry
     return sorted(out.values(), key=lambda m: (m["at"], m["id"]))
 
 
@@ -461,8 +476,10 @@ class Rooms:
         self._after_change(room.room_id)
         return self.describe(room.room_id)
 
-    def send(self, room_id: str, text: str, to: list[str] | str | None = None, *, via: str = "you") -> dict[str, Any]:
-        """A message to the room: for everyone, or for the members named in `to` (names or emails)."""
+    def send(self, room_id: str, text: str, to: list[str] | str | None = None, *, via: str = "you",
+             kind: str = "message", extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """A message to the room: for everyone, or for the members named in `to` (names or emails). A
+        request (kind "request") is for exactly one member."""
         text = str(text or "").strip()
         if not text:
             raise ValueError("The message is empty")
@@ -471,8 +488,11 @@ class Rooms:
         room = self._active(room_id)
         with self._lock:
             repo = self.repo(room.room_id)
+            recipients = self._recipients(repo, to)
+            if kind == "request" and len(recipients) != 1:
+                raise ValueError("A request is for one member: say whose Rigsby should do it (--to NAME)")
             message = {"id": uuid.uuid4().hex, "from": self.email, "name": self.name,
-                       "to": self._recipients(repo, to), "text": text, "at": time.time(), "via": via}
+                       "to": recipients, "text": text, "at": time.time(), "via": via, "kind": kind, **(extra or {})}
             path = message_file(self.email)
             old = repo.read_file(path)
             if old and not old.endswith("\n"):
@@ -502,6 +522,64 @@ class Rooms:
             if match[0]["email"] not in emails:
                 emails.append(match[0]["email"])
         return emails
+
+    def ask(self, room_id: str, to: str, text: str, *, via: str = "you") -> dict[str, Any]:
+        """A request for one member's Rigsby; it runs only if they accept."""
+        return self.send(room_id, text, to, via=via, kind="request")
+
+    def requests(self) -> dict[str, list[dict[str, Any]]]:
+        """Requests in this profile's current rooms: `incoming` (for you) and `outgoing` (yours), newest
+        first, each with its status (pending, or the latest reply's) and the reply's text."""
+        incoming, outgoing = [], []
+        for room in self.active():
+            try:
+                messages = self.repo(room.room_id).messages()
+            except MemoryRepoError:
+                continue
+            replies: dict[str, dict[str, Any]] = {}
+            for m in messages:
+                if m["kind"] == "reply":
+                    replies[m["re"]] = m   # oldest first, so the latest wins
+            for m in messages:
+                if m["kind"] != "request":
+                    continue
+                reply = replies.get(m["id"])
+                if reply is not None and reply["from"] not in m["to"]:
+                    reply = None           # only the member it was for answers it
+                entry = {**m, "room": room.room_id, "status": reply["status"] if reply else "pending",
+                         "reply": reply["text"] if reply else "", "replied_at": reply["at"] if reply else 0}
+                if self.email in m["to"]:
+                    incoming.append(entry)
+                elif m["from"] == self.email:
+                    outgoing.append(entry)
+        order = lambda r: -r["at"]  # noqa: E731
+        return {"incoming": sorted(incoming, key=order), "outgoing": sorted(outgoing, key=order)}
+
+    def find_request(self, request_id: str) -> dict[str, Any]:
+        """A request for you, by its ID or the start of it (8 characters are shown)."""
+        request_id = str(request_id or "").strip().lower()
+        if len(request_id) < 4:
+            raise ValueError("Give the request's ID (rigsby room requests lists them)")
+        found = [r for r in self.requests()["incoming"] if r["id"].startswith(request_id)]
+        if not found:
+            raise ValueError(f"No request {request_id} for you in your rooms (rigsby room requests)")
+        if len(found) > 1:
+            raise ValueError(f"More than one request starts with {request_id}; give more of its ID")
+        return found[0]
+
+    def reply(self, request_id: str, status: str, text: str = "") -> dict[str, Any]:
+        """Your answer to a request for you: accepted, declined, done or failed (with the summary)."""
+        if status not in REPLY_STATUSES:
+            raise ValueError(f"status must be one of {', '.join(REPLY_STATUSES)}")
+        request = self.find_request(request_id)
+        if request["status"] in ("declined", "done", "failed"):
+            raise ValueError(f"That request is already {request['status']}")
+        if status == "accepted" and request["status"] == "accepted":
+            return request
+        default = {"accepted": "On it.", "declined": "Declined.", "done": "Done.", "failed": "It didn't work."}[status]
+        self.send(request["room"], (text or "").strip()[:MAX_MESSAGE] or default, [request["from"]],
+                  kind="reply", extra={"re": request["id"], "status": status})
+        return {**request, "status": status}
 
     def messages(self, room_id: str, limit: int = MESSAGES_SHOWN) -> list[dict[str, Any]]:
         return self.describe(room_id, limit=0)["messages"][-limit:] if limit > 0 else []
@@ -589,7 +667,9 @@ class Rooms:
                     who = "you" if m["from"] == self.email else m["name"]
                     to = ", ".join("you" if t == self.email else t for t in m["to"]) or "everyone"
                     text = " ".join(m["text"].split())
-                    lines.append(f"- {time.strftime('%Y-%m-%d %H:%M', time.localtime(m['at']))} {who} to {to}: "
+                    verb = {"request": f"asked {to} (request {m['id'][:8]})",
+                            "reply": f"replied to request {m.get('re', '')[:8]} ({m.get('status')})"}.get(m["kind"], f"to {to}")
+                    lines.append(f"- {time.strftime('%Y-%m-%d %H:%M', time.localtime(m['at']))} {who} {verb}: "
                                  + (text[:300] + "…" if len(text) > 300 else text))
             parts.append("\n".join(lines))
         text = "\n\n".join(parts)
@@ -730,12 +810,13 @@ class Rooms:
         return {"status": status}
 
     def h_message(self, p: dict[str, Any]) -> dict[str, Any]:
-        """The agent's room_message (approved by the user first), passed on by the server."""
+        """The agent's room_message or room_request (approved by the user first), passed on by the server."""
         try:
-            m = self.send(str(p.get("room") or ""), str(p.get("text") or ""), p.get("to"), via="rigsby")
+            kind = "request" if p.get("kind") == "request" else "message"
+            m = self.send(str(p.get("room") or ""), str(p.get("text") or ""), p.get("to"), via="rigsby", kind=kind)
         except (ValueError, MemoryRepoError) as e:
             raise RemoteError("room", str(e)) from e
-        return {"id": m["id"], "room": str(p.get("room") or "").strip().lower(), "to": m["to"]}
+        return {"id": m["id"], "room": str(p.get("room") or "").strip().lower(), "to": m["to"], "kind": m["kind"]}
 
     def h_act(self, p: dict[str, Any]) -> dict[str, Any]:
         """The phone's room actions, passed on by the server: create, join, leave, responsibilities."""
@@ -778,14 +859,22 @@ def attach(link, open_url: Callable[[str], None] | None = None) -> Rooms:
     return rooms
 
 
-def describe_message(room_id: str, m: dict[str, Any]) -> tuple[str, str]:
-    """(title, text) for a notification about a message that arrived."""
-    return (f"{m['name']} in {room_id}" + (" (their Rigsby)" if m.get("via") == "rigsby" else ""), m["text"])
+def describe_message(room_id: str, m: dict[str, Any]) -> tuple[str, str, str]:
+    """(title, text, what to do next) for a notification about a message that arrived."""
+    via = " (their Rigsby)" if m.get("via") == "rigsby" else ""
+    if m.get("kind") == "request":
+        short = m["id"][:8]
+        return (f"{m['name']} asks your Rigsby{via}", f"{m['text']}  (in {room_id})",
+                f"Accept: rigsby room accept {short}   Decline: rigsby room decline {short}")
+    if m.get("kind") == "reply":
+        return (f"{m['name']}: {m.get('status')}", f"{m['text']}  (your request in {room_id})",
+                "All requests: rigsby room requests")
+    return f"{m['name']} in {room_id}{via}", m["text"], f'Reply: rigsby msg {m["from"]} "…"'
 
 
 def notify_message(room_id: str, m: dict[str, Any]) -> None:
     from rigsby_client import account
 
-    title, text = describe_message(room_id, m)
-    print(f"\n✉ {title}: {text}\n  Reply: rigsby room send {room_id} --to {m['from']} \"…\"", flush=True)
+    title, text, hint = describe_message(room_id, m)
+    print(f"\n✉ {title}: {text}\n  {hint}", flush=True)
     account.notify(title, text)

@@ -113,9 +113,116 @@ def print_messages(room: dict[str, Any], messages: list[dict[str, Any]]) -> None
         if m.get("via") == "rigsby":
             who += " (via Rigsby)"
         to = ", ".join("you" if t == you else t for t in m.get("to") or []) or "everyone"
-        print(f"  {_when(m.get('at'))}  {who} → {to}")
+        kind = m.get("kind") or "message"
+        if kind == "request":
+            print(f"  {_when(m.get('at'))}  {who} asks {to}'s Rigsby  [request {m['id'][:8]}]")
+        elif kind == "reply":
+            print(f"  {_when(m.get('at'))}  {who} → {to}: {m.get('status')} (request {str(m.get('re', ''))[:8]})")
+        else:
+            print(f"  {_when(m.get('at'))}  {who} → {to}")
         for line in str(m.get("text") or "").splitlines() or [""]:
             print(f"      {line}")
+
+
+def _status(r: dict[str, Any]) -> str:
+    return r["status"] + (f" {_when(r.get('replied_at'))}" if r.get("replied_at") else "")
+
+
+def print_requests(listing: dict[str, Any]) -> None:
+    incoming, outgoing = listing.get("incoming", []), listing.get("outgoing", [])
+    pending = [r for r in incoming if r["status"] == "pending"]
+    print("For you:" if incoming else "No requests for you.")
+    for r in incoming:
+        print(f"  [{r['id'][:8]}] {r['name']} in {r['room']}, {_when(r['at'])}: {_status(r)}")
+        print(f"      {r['text']}")
+        if r.get("reply"):
+            print(f"      → {r['reply']}")
+    if pending:
+        print(f"Accept one (it runs here, and asks you before each sensitive step): rigsby room accept {pending[0]['id'][:8]}"
+              f"\nOr decline it: rigsby room decline {pending[0]['id'][:8]} \"reason\"")
+    if outgoing:
+        print("Yours:")
+        for r in outgoing[:20]:
+            print(f"  [{r['id'][:8]}] to {', '.join(r['to'])} in {r['room']}, {_when(r['at'])}: {_status(r)}")
+            print(f"      {r['text']}")
+            if r.get("reply"):
+                print(f"      → {r['reply']}")
+
+
+def request_objective(r: dict[str, Any]) -> str:
+    """The run's objective for a request the user accepted: their own now, said plainly who asked."""
+    return (f"{r['name']} <{r['from']}> asked, through the room {r['room']}, for this, and I accepted: {r['text']}\n"
+            "Do it for me. If anything about it is unclear or looks wrong, ask me before acting.")
+
+
+def accept(request_id: str, base: str, *, yes: bool = False, run=None) -> int:
+    """Accept a request for you: shows it, asks, then runs it here and tells the room how it went."""
+    listing = call("GET", "/api/rooms/requests", base=base)
+    wanted = request_id.strip().lower()
+    found = [r for r in listing.get("incoming", []) if r["id"].startswith(wanted)] if len(wanted) >= 4 else []
+    if len(found) != 1:
+        raise RoomCliError(f"No single request {request_id} for you (rigsby room requests lists them)."
+                           if not found else f"More than one request starts with {request_id}; give more of its ID.")
+    r = found[0]
+    if r["status"] != "pending":
+        raise RoomCliError(f"That request is already {r['status']}.")
+    print(f"{r['name']} <{r['from']}> asks your Rigsby, in {r['room']}:\n  {r['text']}")
+    print("It runs here as if you had asked; Rigsby still asks you before each sensitive step.")
+    if not yes and input("Run it now? [y/N] ").strip().lower() not in ("y", "yes"):
+        print(f"Not run. Decline it with: rigsby room decline {r['id'][:8]} \"reason\"")
+        return 1
+    call("POST", f"/api/rooms/requests/{r['id']}/reply", {"status": "accepted"}, base=base)
+    from rigsby_client.cli import run_objective
+
+    task = (run or run_objective)(request_objective(r), source="room_request")
+    ok = task is not None and task.status.value == "completed"
+    summary = task.summary if task is not None else "The run did not report an end."
+    call("POST", f"/api/rooms/requests/{r['id']}/reply", {"status": "done" if ok else "failed", "text": summary},
+         base=base)
+    print(f"Told {r['name']}: {'done' if ok else 'failed'}.")
+    return 0 if ok else 1
+
+
+def _shared_room(who: str, room: str | None, base: str) -> str:
+    """The one current room you share with `who` (a name or email), for the msg/ask shortcuts."""
+    if room:
+        return room.strip().lower()
+    listing = call("GET", "/api/rooms", base=base)
+    w = who.strip().lower()
+    rooms = []
+    for r in listing.get("current", []):
+        for m in r.get("members", []):
+            if m.get("left_at") or m.get("email") == r.get("you"):
+                continue
+            name = str(m.get("name") or "").lower()
+            if m.get("email", "").lower() == w or name == w or name.startswith(w):
+                rooms.append(r["room"])
+                break
+    if not rooms:
+        raise RoomCliError(f"You're not in a room with {who}. Rigsby can only reach other people through a room "
+                           "you share (rigsby room create / join).")
+    if len(rooms) > 1:
+        raise RoomCliError(f"You share several rooms with {who} ({', '.join(rooms)}); say which: --room {rooms[0]}")
+    return rooms[0]
+
+
+def cmd_msg(args: argparse.Namespace) -> int:
+    """`rigsby msg WHO TEXT`: a message to someone, through the room you share with them."""
+    try:
+        base = portal_url()
+        room = _shared_room(args.who, args.room, base)
+        text = sys.stdin.read() if args.text == ["-"] else " ".join(args.text)
+        kind = "request" if args.request else "message"
+        m = call("POST", f"/api/rooms/{room}/messages", {"text": text, "to": [args.who], "kind": kind}, base=base)
+        if kind == "request":
+            print(f"Asked {', '.join(m.get('to') or [args.who])}'s Rigsby in {room} [request {m['id'][:8]}]. "
+                  "Nothing runs until they accept; you'll be told how it went (rigsby room requests).")
+        else:
+            print(f"Sent to {', '.join(m.get('to') or [args.who])} in {room}.")
+        return 0
+    except RoomCliError as e:
+        print(e)
+        return 1
 
 
 def cmd_room(args: argparse.Namespace) -> int:
@@ -147,6 +254,16 @@ def _run(args: argparse.Namespace) -> int:
                 print(f"  {room['room']:22} " + (f"left {_when(room['left_at'])}" if room.get("left_at") else _ends(room)))
         return 0
     base = portal_url()
+    if action == "requests":
+        print_requests(call("GET", "/api/rooms/requests", base=base))
+        return 0
+    if action == "accept":
+        return accept(args.request, base, yes=args.yes)
+    if action == "decline":
+        r = call("POST", f"/api/rooms/requests/{args.request.strip().lower()}/reply",
+                 {"status": "declined", "text": " ".join(args.reason)}, base=base)
+        print(f"Declined; {r.get('name', 'they')} will be told.")
+        return 0
     if action in ("create", "join"):
         passkey = _passkey(args, confirm=action == "create")
         body = {"action": action, "room": args.room.strip().lower(), "passkey": passkey,
@@ -182,6 +299,11 @@ def _run(args: argparse.Namespace) -> int:
         text = sys.stdin.read() if args.text == ["-"] else " ".join(args.text)
         m = call("POST", f"/api/rooms/{room_id}/messages", {"text": text, "to": args.to or []}, base=base)
         print(f"Sent to {', '.join(m.get('to') or []) or 'everyone'} in {room_id}.")
+    elif action == "ask":
+        text = sys.stdin.read() if args.text == ["-"] else " ".join(args.text)
+        m = call("POST", f"/api/rooms/{room_id}/messages", {"text": text, "to": [args.to], "kind": "request"}, base=base)
+        print(f"Asked {', '.join(m.get('to') or [args.to])}'s Rigsby in {room_id} [request {m['id'][:8]}]. "
+              "Nothing runs until they accept; you'll be told how it went (rigsby room requests).")
     elif action == "messages":
         room = _find(room_id, base)
         messages = room.get("messages") or []
@@ -231,6 +353,11 @@ examples:
   rigsby room send alaiy "API is deployed to staging"
   rigsby room send alaiy --to priya "Can you review the login screen?"
   rigsby room messages alaiy
+  rigsby room ask alaiy --to priya "Run the staging deploy"
+  rigsby room requests
+  rigsby room accept 1a2b3c4d
+  rigsby msg priya "Lunch at 1?"            (shortcut: through the room you share)
+  rigsby ask priya "Run the staging deploy" (shortcut)
   rigsby room leave alaiy
 """
 
@@ -276,6 +403,20 @@ def add_parser(sub) -> None:
     snd.add_argument("--to", action="append", metavar="WHO",
                      help="a member's name or email; repeat for more (default: everyone). Everyone in the room "
                           "can read every message; --to says who it's for and who is notified")
+    ask = rsub.add_parser("ask", help="ask one member's Rigsby to do something (they accept or decline)",
+                          epilog='e.g. rigsby room ask alaiy --to priya "Run the staging deploy"')
+    room_arg(ask)
+    ask.add_argument("--to", required=True, metavar="WHO", help="the member's name or email")
+    ask.add_argument("text", nargs="+", metavar="TASK", help="what their Rigsby should do ('-' reads stdin)")
+    rsub.add_parser("requests", help="requests for your Rigsby, and yours, with how they went")
+    acc = rsub.add_parser("accept", help="accept a request for you: it runs here, with your approvals",
+                          epilog="e.g. rigsby room accept 1a2b3c4d")
+    acc.add_argument("request", metavar="ID", help="the request's ID (rigsby room requests)")
+    acc.add_argument("--yes", action="store_true", help="don't ask before running it")
+    dec = rsub.add_parser("decline", help="decline a request for you (they're told)",
+                          epilog='e.g. rigsby room decline 1a2b3c4d "Not today"')
+    dec.add_argument("request", metavar="ID")
+    dec.add_argument("reason", nargs="*", metavar="REASON")
     msg = rsub.add_parser("messages", help="a room's messages", epilog="e.g. rigsby room messages alaiy")
     room_arg(msg)
     msg.add_argument("--last", "-n", type=int, default=20, help="how many of the latest (0: all kept; default 20)")
@@ -283,3 +424,13 @@ def add_parser(sub) -> None:
     room_arg(lv)
     lv.add_argument("--yes", action="store_true", help="don't ask")
     p.set_defaults(func=cmd_room, action=None)
+
+    for name, request in (("msg", False), ("ask", True)):
+        sp = sub.add_parser(name, help=("message someone through the room you share" if not request else
+                                        "ask someone's Rigsby to do something (they accept or decline)"),
+                            epilog=(f'e.g. rigsby {name} priya "Lunch at 1?"' if not request else
+                                    f'e.g. rigsby {name} priya "Run the staging deploy"'))
+        sp.add_argument("who", metavar="WHO", help="their name or email, as in the room")
+        sp.add_argument("text", nargs="+", metavar="TEXT" if not request else "TASK", help="'-' reads it from stdin")
+        sp.add_argument("--room", metavar="ROOM", help="which room, if you share several with them")
+        sp.set_defaults(func=cmd_msg, request=request)
