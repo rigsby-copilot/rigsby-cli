@@ -6,7 +6,7 @@ import pytest
 
 from rigsby_client import connector_keys as keys
 
-HOOK = "https://hooks.slack.com/services/T0001/B0001/abcdefghijklmnop"
+USER, BOT, APP = "xoxp-1111-2222-usersecret", "xoxb-1111-2222-botsecret", "xapp-1-A111-2222-appsecret"
 
 
 @pytest.fixture(autouse=True)
@@ -16,25 +16,26 @@ def home(tmp_path, monkeypatch):
 
 
 def test_keys_are_kept_private_and_lent_as_saved():
-    assert keys.add_slack("#Launch Updates", HOOK) == "launch-updates"
+    keys.set_slack(user_token=USER, bot_token=BOT, app_token=APP)
     keys.set_signoff("sent by Rigsby")
     keys.set_github(token="ghp_abc123", default_repo="o/r")
     keys.set_atlas("https://atlas.example.com/", "tok")
     assert stat.S_IMODE(os.stat(keys.path()).st_mode) == 0o600
     assert keys.for_server() == {
-        "slack": {"webhooks": {"launch-updates": HOOK}, "signoff": "sent by Rigsby"},
+        "slack": {"user_token": USER, "bot_token": BOT, "signoff": "sent by Rigsby"},   # never the app token
         "github": {"token": "ghp_abc123", "default_repo": "o/r"},
         "atlas": {"url": "https://atlas.example.com", "token": "tok"},
     }
+    assert keys.slack_app_token() == APP
     described = "\n".join(keys.describe())
-    assert "launch-updates" in described and "o/r" in described
-    assert HOOK not in described and "ghp_abc123" not in described and "tok\n" not in described + "\n"
+    assert "user, bot, app tokens set" in described and "o/r" in described
+    assert "secret" not in described and "ghp_abc123" not in described and "tok\n" not in described + "\n"
 
 
 @pytest.mark.parametrize("call", [
-    lambda: keys.add_slack("team", "https://example.com/hook"),
-    lambda: keys.add_slack("team", "http://hooks.slack.com/services/T/B/xxxxxxxxxx"),
-    lambda: keys.add_slack("bad name!", HOOK),
+    lambda: keys.set_slack(user_token=BOT),                    # the wrong kind
+    lambda: keys.set_slack(app_token=APP),                     # nothing to send with
+    lambda: keys.set_slack(bot_token="xoxb-short"),
     lambda: keys.set_github(token="two words"),
     lambda: keys.set_github(default_repo="o/r"),            # no token yet
     lambda: keys.set_atlas("http://127.0.0.1:8000", "tok"),
@@ -47,12 +48,12 @@ def test_bad_keys_are_refused(call):
     assert keys.for_server() == {}
 
 
-def test_removing_and_signing_out():
-    keys.add_slack("team", HOOK)
-    keys.add_slack("launch", HOOK)
-    assert keys.remove_slack("Team") and not keys.remove_slack("team")
-    assert list(keys.for_server()["slack"]["webhooks"]) == ["launch"]
-    assert keys.remove_slack("launch") and "slack" not in keys.for_server()
+def test_tokens_can_be_set_one_at_a_time_and_removed():
+    keys.set_slack(bot_token=BOT)
+    keys.set_slack(user_token=USER, bot_token="")              # Enter keeps the bot token
+    assert keys.for_server()["slack"] == {"bot_token": BOT, "user_token": USER}
+    assert keys.slack_app_token() == ""
+    assert keys.remove("slack") and "slack" not in keys.for_server()
     keys.set_github(token="ghp_abc123")
     assert keys.forget() and keys.for_server() == {} and not keys.forget()
 

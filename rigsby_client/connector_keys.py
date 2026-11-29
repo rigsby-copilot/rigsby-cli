@@ -4,7 +4,8 @@ The server holds no one's keys. When a run starts, it asks the profile's laptops
 (`connectors.get`), uses them for that run only, and keeps them in memory. Any laptop of the profile
 that has a key set can lend it, so set each one on at least one laptop that is usually online.
 
-Stored in config_dir()/connectors.json (0600); `rigsby slack|github|atlas` change it, and
+Stored in config_dir()/connectors.json (0600); `rigsby slack|github|atlas` change it (Slack's app token stays here: only
+slack_agent.py uses it), and
 `rigsby signout` deletes it with the laptop's key. The shapes are in rigsby_core/connectors.py.
 """
 
@@ -16,8 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from rigsby_core import config
-from rigsby_core.connectors import (MAX_WEBHOOKS, slack_name, valid_atlas_url, valid_slack_name,
-                                    valid_slack_webhook, valid_token)
+from rigsby_core.connectors import valid_atlas_url, valid_slack_token, valid_token
 from rigsby_core.models.action import _REPO
 
 KINDS = ("slack", "github", "atlas")
@@ -61,40 +61,61 @@ def forget() -> bool:
 
 # --- Slack ---------------------------------------------------------------------------------------
 
-def add_slack(name: str, url: str) -> str:
-    name, url = slack_name(name), url.strip()
-    if not valid_slack_name(name):
-        raise KeysError("Name it with letters, digits, - or _ (at most 40), e.g. team or launch-updates.")
-    if not valid_slack_webhook(url):
-        raise KeysError("That isn't a Slack webhook URL (https://hooks.slack.com/services/…). In Slack: "
-                        "api.slack.com/apps > your app > Incoming Webhooks > Add New Webhook.")
-    data = load()
-    slack = data.setdefault("slack", {})
-    hooks = slack.setdefault("webhooks", {})
-    if name not in hooks and len(hooks) >= MAX_WEBHOOKS:
-        raise KeysError(f"At most {MAX_WEBHOOKS} Slack webhooks.")
-    hooks[name] = url
-    _save(data)
-    return name
+SLACK_TOKENS = {"user_token": "xoxp-", "bot_token": "xoxb-", "app_token": "xapp-"}
 
 
-def remove_slack(name: str) -> bool:
+def set_slack(**tokens: str | None) -> None:
+    """Set any of user_token, bot_token, app_token (None or "" leaves one as it is)."""
     data = load()
-    hooks = (data.get("slack") or {}).get("webhooks") or {}
-    if hooks.pop(slack_name(name), None) is None:
-        return False
-    if not hooks:
-        data.pop("slack", None)
+    slack = dict(data.get("slack") or {})
+    for name, value in tokens.items():
+        if not value:
+            continue
+        prefix = SLACK_TOKENS[name]
+        if not valid_slack_token(value, prefix):
+            raise KeysError(f"That isn't a Slack {name.replace('_', ' ')} (it starts with {prefix}).")
+        slack[name] = value.strip()
+    if not (slack.get("user_token") or slack.get("bot_token")):
+        raise KeysError("Rigsby needs the user token (xoxp-) or the bot token (xoxb-) to send messages.")
+    data["slack"] = {k: v for k, v in slack.items() if k in (*SLACK_TOKENS, "signoff")}
     _save(data)
-    return True
 
 
 def set_signoff(text: str) -> None:
     data = load()
     if "slack" not in data:
-        raise KeysError("Add a Slack webhook first: rigsby slack add NAME URL")
+        raise KeysError("Set Slack up first: rigsby slack setup")
     data["slack"]["signoff"] = text.strip()[:200]
     _save(data)
+
+
+# Paste into api.slack.com/apps > Create New App > From a manifest (`rigsby slack manifest`).
+SLACK_MANIFEST: dict[str, Any] = {
+    "display_information": {"name": "Rigsby", "description": "Your Rigsby, in Slack"},
+    "features": {
+        "app_home": {"home_tab_enabled": False, "messages_tab_enabled": True, "messages_tab_read_only_enabled": False},
+        "bot_user": {"display_name": "Rigsby", "always_online": True},
+        "assistant_view": {"assistant_description": "Tell Rigsby what to do on your phone and laptops."},
+    },
+    "oauth_config": {"scopes": {
+        "user": ["chat:write", "im:write", "users:read", "channels:read", "groups:read"],
+        "bot": ["assistant:write", "chat:write", "im:history", "im:read", "im:write",
+                "users:read", "channels:read", "groups:read"],
+    }},
+    "settings": {
+        "event_subscriptions": {"bot_events": ["assistant_thread_started", "message.im"]},
+        "interactivity": {"is_enabled": False},
+        "org_deploy_enabled": False,
+        "socket_mode_enabled": True,
+        "token_rotation_enabled": False,
+    },
+}
+
+
+def slack_app_token() -> str:
+    """Socket Mode's token (slack_agent.py); it never leaves this laptop."""
+    token = str((load().get("slack") or {}).get("app_token") or "")
+    return token if valid_slack_token(token, "xapp-") else ""
 
 
 # --- GitHub --------------------------------------------------------------------------------------
@@ -146,18 +167,26 @@ def remove(kind: str) -> bool:
 # --- for the server and for people ---------------------------------------------------------------
 
 def for_server() -> dict[str, Any]:
-    """`connectors.get`: what is set here, for one run."""
-    return load()
+    """`connectors.get`: what is set here, for one run. Not Slack's app token: only Socket Mode, on
+    this laptop, needs it."""
+    data = load()
+    if "slack" in data:
+        data["slack"] = {k: v for k, v in data["slack"].items() if k != "app_token"}
+    return data
 
 
 def describe() -> list[str]:
     """One line per connector, without any secret."""
     data = load()
     slack, github, atlas = data.get("slack") or {}, data.get("github") or {}, data.get("atlas") or {}
-    hooks = sorted((slack.get("webhooks") or {}))
+    have = [label for key, label in (("user_token", "user"), ("bot_token", "bot"), ("app_token", "app"))
+            if slack.get(key)]
+    slack_line = (f"{', '.join(have)} token{'s' if len(have) > 1 else ''} set"
+                  + ("; sends as you" if slack.get("user_token") else "; sends as the Rigsby app")
+                  + ("; talk to Rigsby in Slack" if slack.get("app_token") and slack.get("bot_token") else "")
+                  + (f" (sign-off: {slack['signoff']})" if slack.get("signoff") else ""))
     lines = [
-        "Slack:  " + (f"posts to {', '.join(hooks)}" + (f" (sign-off: {slack['signoff']})" if slack.get("signoff") else "")
-                      if hooks else "not set up (rigsby slack add NAME WEBHOOK_URL)"),
+        "Slack:  " + (slack_line if have else "not set up (rigsby slack setup)"),
         "GitHub: " + (("token set" + (f", default repository {github['default_repo']}" if github.get("default_repo") else ""))
                       if github.get("token") else "not set up (rigsby github token)"),
         "Atlas:  " + (f"{atlas['url']}" if atlas.get("url") else "not set up (rigsby atlas setup URL)"),

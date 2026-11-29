@@ -78,10 +78,12 @@ class Listener:
                 self.heartbeat.update(connected=connected, message=message)
 
         self.link.on_state = on_state
-        from rigsby_client import jobs, rooms
+        from rigsby_client import jobs, rooms, slack_agent
 
         self.jobs = jobs.attach(self.link, on_any_change=self.hub.jobs_changed)
         self.rooms = rooms.attach(self.link, open_url=self._open_room)
+        # Talk to Rigsby in Slack; not while a voice or portal run is going (one run at a time).
+        self.slack = slack_agent.attach(self.link, busy=lambda: self.busy or self.link.active_run is not None)
         self.link.keep_connected()
         # Show progress immediately even when output is piped or redirected to a log file.
         if hasattr(sys.stdout, "reconfigure"):
@@ -169,6 +171,8 @@ class Listener:
         print("\nStopping Rigsby… (press Ctrl-C again to force)", flush=True)
         if self.ui is not None:
             self.ui.cancel_event.set()
+        if getattr(self, "slack", None) is not None:
+            self.slack.stop()
         if getattr(self, "jobs", None) is not None:
             self.jobs.stop()  # a running job is ended; it shows as interrupted after the restart
         self.recorder.detach()  # closing the stream can block; exiting closes it anyway

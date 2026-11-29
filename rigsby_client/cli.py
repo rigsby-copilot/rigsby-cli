@@ -529,25 +529,36 @@ def _sync_memory(report: bool = False) -> None:
               f"{f' ({moved} update' + ('s' if moved != 1 else '') + ')' if moved else ', nothing new'}.")
 
 
+SLACK_STEPS = """\
+1. api.slack.com/apps > Create New App > From a manifest > your workspace, and paste the manifest
+   (rigsby slack manifest). It turns on Socket Mode and the agent pane.
+2. Basic Information > App-Level Tokens > Generate, with the connections:write scope: the app token (xapp-).
+3. Install App > Install to Workspace: the bot token (xoxb-) and the user token (xoxp-).
+Nothing else is needed (no client secret, signing secret or verification token: with Socket Mode,
+Slack's events come to this laptop over its own connection). Press Enter to keep a token as it is."""
+
+
 def cmd_slack(args: argparse.Namespace) -> int:
     from rigsby_client import connector_keys as keys
 
     try:
-        if args.action == "add":
-            url = args.url or getpass.getpass("Slack webhook URL (https://hooks.slack.com/services/…): ")
-            name = keys.add_slack(args.name, url)
-            print(f"Rigsby can post to {name} on Slack. Try: rigsby run \"tell {name} on Slack the build is green\"")
+        if args.action == "manifest":
+            print(json.dumps(keys.SLACK_MANIFEST, indent=2))
+            return 0
+        if args.action == "setup":
+            print(SLACK_STEPS)
+            keys.set_slack(user_token=getpass.getpass("User token (xoxp-…): ").strip(),
+                           bot_token=getpass.getpass("Bot token (xoxb-…): ").strip(),
+                           app_token=getpass.getpass("App token (xapp-…): ").strip())
+            print("Saved on this laptop only. Rigsby picks it up by itself; message the Rigsby app in Slack to try it.")
         elif args.action == "remove":
-            print("Removed." if keys.remove_slack(args.name) else f"No Slack webhook called {args.name}.")
+            print("Removed." if keys.remove("slack") else "Slack isn't set up here.")
         elif args.action == "signoff":
             keys.set_signoff("" if args.off else " ".join(args.text))
     except keys.KeysError as e:
         print(e)
         return 1
     print(keys.describe()[0])
-    if args.action in (None, "list"):
-        print("Kept on this laptop only; the server borrows them for a run. Make a webhook in Slack: "
-              "api.slack.com/apps > your app > Incoming Webhooks.")
     return 0
 
 
@@ -759,15 +770,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="send a screenshot every step instead of only when the model asks for one")
     p.set_defaults(func=cmd_run)
 
-    p = sub.add_parser("slack", help="your Slack webhooks: Rigsby posts to them (kept on this laptop)")
+    p = sub.add_parser("slack", help="your Slack agent app's tokens (kept on this laptop)")
     ssub = p.add_subparsers(dest="action")
-    ssub.add_parser("list", help="the channels Rigsby can post to (default)")
-    sa = ssub.add_parser("add", help="add a channel's incoming webhook, under a name you'll say")
-    sa.add_argument("name", help="e.g. team or launch-updates")
-    sa.add_argument("url", nargs="?", help="the webhook URL (asked for, hidden, if left out)")
-    sr = ssub.add_parser("remove", help="forget a webhook")
-    sr.add_argument("name")
-    so = ssub.add_parser("signoff", help="a line added to every message Rigsby posts")
+    ssub.add_parser("status", help="which tokens are set (default)")
+    ssub.add_parser("setup", help="set the user, bot and app tokens (asked for, hidden)")
+    ssub.add_parser("manifest", help="print the Slack app manifest to create the app from")
+    ssub.add_parser("remove", help="forget the Slack tokens")
+    so = ssub.add_parser("signoff", help="a line added to every message Rigsby sends")
     so.add_argument("text", nargs="*")
     so.add_argument("--off", action="store_true", help="no sign-off")
     p.set_defaults(func=cmd_slack, action=None)
