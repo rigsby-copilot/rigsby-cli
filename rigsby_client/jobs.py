@@ -355,6 +355,10 @@ class LaptopJobs:
                                     stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True)
             with self._lock:
                 self._proc = proc
+                if job.status != RUNNING:
+                    # Cancelled (or Rigsby stopping) while Claude was starting: cancel() found no process
+                    # to stop then, so stop it now.
+                    self._kill()
             timer = threading.Timer(JOB_TIMEOUT, self._kill)
             timer.daemon = True
             timer.start()

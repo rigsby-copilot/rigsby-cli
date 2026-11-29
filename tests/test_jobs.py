@@ -130,6 +130,29 @@ def test_cancelling_a_running_job_stops_claude(claude, tmp_path):
     jobs.stop()
 
 
+def test_a_cancel_while_claude_is_starting_still_stops_it(claude, tmp_path, monkeypatch):
+    """The race CI found: cancelled after the job is marked running but before its process exists."""
+    import subprocess as sp
+
+    jobs = LaptopJobs()
+    real_popen, seen = sp.Popen, {}
+
+    def popen_then_cancel(cmd, *args, **kwargs):
+        proc = real_popen(cmd, *args, **kwargs)
+        if "-p" in cmd and "proc" not in seen:   # the job itself (not the access check)
+            jobs.cancel(jobs._running_id)        # cancel() sees no process yet
+            seen["proc"] = proc
+        return proc
+
+    monkeypatch.setattr(jobs_module.subprocess, "Popen", popen_then_cancel)
+    jobs.start()
+    added = jobs.h_add({"prompt": "sleep", "folder": str(tmp_path)})
+    assert wait_for(lambda: jobs._running_id is None and "proc" in seen, timeout=10)
+    assert seen["proc"].wait(timeout=5) is not None   # the fake claude was stopped, not left sleeping
+    assert jobs.find(added["id"]).status == CANCELLED
+    jobs.stop()
+
+
 def test_a_job_running_when_rigsby_stopped_is_interrupted(claude, tmp_path):
     jobs = LaptopJobs()
     jobs.start()
