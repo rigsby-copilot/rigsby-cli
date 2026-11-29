@@ -5,6 +5,7 @@ client is built); `rigsby setup` signs this laptop in once, `rigsby start` runs 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
 import time
@@ -129,7 +130,11 @@ def cmd_signout(args: argparse.Namespace) -> int:
 
     if daemon.stop():
         print("Stopped Rigsby.")
+    from rigsby_client import connector_keys
+
     print("Signed this laptop out (its key is deleted)." if forget_settings() else "This laptop is not signed in.")
+    if connector_keys.forget():
+        print("Deleted the Slack, GitHub and Atlas keys kept on this laptop.")
     return 0
 
 
@@ -317,6 +322,10 @@ def cmd_status(args: argparse.Namespace) -> int:
     except MemoryRepoError as e:
         print(f"Memory:  {e}")
     print(f"Jobs:    {_jobs_line(state is not None)}")
+    from rigsby_client import connector_keys
+
+    for line in connector_keys.describe():
+        print(line)
     if settings is None:
         return 0 if state else 1
     try:
@@ -346,8 +355,6 @@ def _jobs_line(running: bool) -> str:
 def _server_status(link: ServerLink) -> int:
     status = link.request("status")
     print(f"Phone:   {_phone_line(status)}")
-    on = [name for name, enabled in (status.get("connectors") or {}).items() if enabled]
-    print(f"Connectors on the server: {', '.join(on) or 'none'}")
     if status.get("run"):
         print(f"Running now: “{status['run']['objective']}”")
     if not (status.get("phone") or {}).get("connected"):
@@ -522,6 +529,63 @@ def _sync_memory(report: bool = False) -> None:
               f"{f' ({moved} update' + ('s' if moved != 1 else '') + ')' if moved else ', nothing new'}.")
 
 
+def cmd_slack(args: argparse.Namespace) -> int:
+    from rigsby_client import connector_keys as keys
+
+    try:
+        if args.action == "add":
+            url = args.url or getpass.getpass("Slack webhook URL (https://hooks.slack.com/services/…): ")
+            name = keys.add_slack(args.name, url)
+            print(f"Rigsby can post to {name} on Slack. Try: rigsby run \"tell {name} on Slack the build is green\"")
+        elif args.action == "remove":
+            print("Removed." if keys.remove_slack(args.name) else f"No Slack webhook called {args.name}.")
+        elif args.action == "signoff":
+            keys.set_signoff("" if args.off else " ".join(args.text))
+    except keys.KeysError as e:
+        print(e)
+        return 1
+    print(keys.describe()[0])
+    if args.action in (None, "list"):
+        print("Kept on this laptop only; the server borrows them for a run. Make a webhook in Slack: "
+              "api.slack.com/apps > your app > Incoming Webhooks.")
+    return 0
+
+
+def cmd_github(args: argparse.Namespace) -> int:
+    from rigsby_client import connector_keys as keys
+
+    try:
+        if args.action == "token":
+            print("A fine-grained token (github.com/settings/personal-access-tokens) with Actions: read and write "
+                  "on your repositories, or a classic one with repo and workflow.")
+            keys.set_github(token=getpass.getpass("GitHub token: "))
+        elif args.action == "repo":
+            keys.set_github(default_repo=args.repo)
+        elif args.action == "remove":
+            print("Removed." if keys.remove("github") else "GitHub isn't set up here.")
+    except keys.KeysError as e:
+        print(e)
+        return 1
+    print(keys.describe()[1])
+    return 0
+
+
+def cmd_atlas(args: argparse.Namespace) -> int:
+    from rigsby_client import connector_keys as keys
+
+    try:
+        if args.action == "setup":
+            keys.check_atlas_url(args.url)
+            keys.set_atlas(args.url, getpass.getpass("Atlas API token (`atlas token`): "))
+        elif args.action == "remove":
+            print("Removed." if keys.remove("atlas") else "Atlas isn't set up here.")
+    except keys.KeysError as e:
+        print(e)
+        return 1
+    print(keys.describe()[2])
+    return 0
+
+
 def cmd_memory(args: argparse.Namespace) -> int:
     import os
     import subprocess
@@ -694,6 +758,36 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--always-screenshot", action="store_true",
                    help="send a screenshot every step instead of only when the model asks for one")
     p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("slack", help="your Slack webhooks: Rigsby posts to them (kept on this laptop)")
+    ssub = p.add_subparsers(dest="action")
+    ssub.add_parser("list", help="the channels Rigsby can post to (default)")
+    sa = ssub.add_parser("add", help="add a channel's incoming webhook, under a name you'll say")
+    sa.add_argument("name", help="e.g. team or launch-updates")
+    sa.add_argument("url", nargs="?", help="the webhook URL (asked for, hidden, if left out)")
+    sr = ssub.add_parser("remove", help="forget a webhook")
+    sr.add_argument("name")
+    so = ssub.add_parser("signoff", help="a line added to every message Rigsby posts")
+    so.add_argument("text", nargs="*")
+    so.add_argument("--off", action="store_true", help="no sign-off")
+    p.set_defaults(func=cmd_slack, action=None)
+
+    p = sub.add_parser("github", help="your GitHub token, for GitHub Actions (kept on this laptop)")
+    gsub = p.add_subparsers(dest="action")
+    gsub.add_parser("status", help="whether a token is set (default)")
+    gsub.add_parser("token", help="set the token (asked for, hidden)")
+    gr = gsub.add_parser("repo", help="the repository to use when you name none ('' clears it)")
+    gr.add_argument("repo", help="owner/name")
+    gsub.add_parser("remove", help="forget the token")
+    p.set_defaults(func=cmd_github, action=None)
+
+    p = sub.add_parser("atlas", help="your Atlas server's URL and token (kept on this laptop)")
+    asub = p.add_subparsers(dest="action")
+    asub.add_parser("status", help="whether Atlas is set up (default)")
+    aa = asub.add_parser("setup", help="set Atlas's URL; the token is asked for, hidden")
+    aa.add_argument("url", help="https on its public name, e.g. https://atlas.example.com")
+    asub.add_parser("remove", help="forget Atlas")
+    p.set_defaults(func=cmd_atlas, action=None)
 
     p = sub.add_parser("memory", help="the notes Rigsby keeps (on this laptop, synced with your other devices)")
     msub = p.add_subparsers(dest="action")

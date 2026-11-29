@@ -164,6 +164,8 @@ class ServerLink:
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
         # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
         self.jobs = None
+        self.rooms = None  # rooms.py: only the background process takes part in rooms
+        self.connector_keys = None  # () -> the Slack/GitHub/Atlas keys to lend a run (default: connector_keys.py)
         self.on_job_changed: Callable[[dict[str, Any]], None] | None = None  # a job changed on another laptop
 
     @classmethod
@@ -191,13 +193,16 @@ class ServerLink:
         except HandshakeError as e:
             ws.close()
             raise ServerUnavailable(f"The Rigsby server refused this laptop: {e}. Sign in again: rigsby setup") from e
+        from rigsby_client import connector_keys
         from rigsby_client.memory_sync import MemoryHandlers, announce, open_repo
 
         memory = MemoryHandlers(self.memory_repo_factory or (lambda: open_repo(self.settings.email)),
-                                on_conflict=self._memory_conflict)
+                                on_conflict=self._memory_conflict, rooms=self.rooms)
         peer = Peer(ws, self.settings.key, challenge, sending="up", receiving="down",
                     handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers(),
-                              **(self.jobs.handlers() if self.jobs is not None else {})},
+                              "connectors.get": lambda p: (self.connector_keys or connector_keys.for_server)(),
+                              **(self.jobs.handlers() if self.jobs is not None else {}),
+                              **(self.rooms.handlers() if self.rooms is not None else {})},
                     on_event=self._event, on_close=self._closed)
         with self._lock:
             self._peer = peer
@@ -207,6 +212,8 @@ class ServerLink:
             threading.Thread(target=announce, args=(self,), daemon=True, name="rigsby-memory-sync").start()
         if self.jobs is not None:
             threading.Thread(target=self._catch_up_jobs, daemon=True, name="rigsby-jobs-catch-up").start()
+        if self.rooms is not None:
+            threading.Thread(target=self.rooms.sync_all, daemon=True, name="rigsby-rooms-sync").start()
 
     def _memory_conflict(self) -> None:
         if self.on_memory_conflict is not None:
@@ -305,6 +312,11 @@ class ServerLink:
         for job in listing.get("jobs") or []:
             if isinstance(job, dict) and job.get("laptop") != self.settings.key_id and self.jobs is not None:
                 self.jobs.remember(job)
+
+    def take_rooms(self, rooms) -> None:
+        """Lets this laptop take part in its profile's rooms (rooms.py); call before connecting."""
+        self.rooms = rooms
+        rooms.link = self
 
     def take_jobs(self, jobs) -> None:
         """Lets this laptop run Claude Code jobs (jobs.py) while this link lives; call before connecting."""

@@ -3,38 +3,54 @@ import { api, type MemoryConflict } from "./api";
 
 const MARKERS = /^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/m;
 
-/** Shown instead of the editor while a sync waits for the user: both versions, and the text to keep. */
-function ConflictResolver({ onResolved }: { onResolved: () => void }) {
+const MEMORY_CONFLICT = {
+  title: "Memory conflict",
+  description:
+    "Two of your devices changed the same notes differently. Nothing has been lost: both versions are below. " +
+    "Edit the text to keep, then save. It's saved as a merge of both histories and shared with your other devices.",
+};
+
+/** Shown instead of the editor while a sync waits for the user: both versions, and the text to keep.
+ *  Used for memory.md and for a room's collaboration.md (RoomsView). */
+export function ConflictResolver({
+  onResolved,
+  load = api.memoryConflict,
+  resolve: save = api.resolveMemory,
+  title = MEMORY_CONFLICT.title,
+  description = MEMORY_CONFLICT.description,
+}: {
+  onResolved: () => void;
+  load?: () => Promise<MemoryConflict>;
+  resolve?: (text: string) => Promise<unknown>;
+  title?: string;
+  description?: string;
+}) {
   const [conflict, setConflict] = useState<MemoryConflict | null>(null);
   const [text, setText] = useState("");
   const [status, setStatus] = useState<string | null>(null);
 
   useEffect(() => {
-    api.memoryConflict().then(
+    load().then(
       (c) => {
         setConflict(c);
         setText(c.merged);
       },
       (e: Error) => setStatus(e.message),
     );
-  }, []);
+  }, [load]);
 
   const markers = MARKERS.test(text);
   const resolve = () => {
     setStatus("Saving…");
-    api.resolveMemory(text).then(onResolved, (e: Error) => setStatus(`Not saved: ${e.message}`));
+    save(text).then(onResolved, (e: Error) => setStatus(`Not saved: ${e.message}`));
   };
 
   return (
     <section className="card conflict">
       <div className="card-head">
         <div>
-          <h2>Memory conflict</h2>
-          <p className="muted">
-            Two of your devices changed the same notes differently. Nothing has been lost: both versions are below.
-            Edit the text to keep, then save. It's saved as a merge of both histories and shared with your other
-            devices.
-          </p>
+          <h2>{title}</h2>
+          <p className="muted">{description}</p>
         </div>
       </div>
       {conflict && (

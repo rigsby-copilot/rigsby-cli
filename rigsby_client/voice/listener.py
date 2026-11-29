@@ -78,9 +78,10 @@ class Listener:
                 self.heartbeat.update(connected=connected, message=message)
 
         self.link.on_state = on_state
-        from rigsby_client import jobs
+        from rigsby_client import jobs, rooms
 
         self.jobs = jobs.attach(self.link, on_any_change=self.hub.jobs_changed)
+        self.rooms = rooms.attach(self.link, open_url=self._open_room)
         self.link.keep_connected()
         # Show progress immediately even when output is piped or redirected to a log file.
         if hasattr(sys.stdout, "reconfigure"):
@@ -274,6 +275,15 @@ class Listener:
             AppHelper.callAfter(self._handle_text, text, selection)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _open_room(self, room_id: str) -> None:
+        """A room's collaboration.md changed differently on two devices: open the editor in the portal."""
+        import webbrowser
+
+        if self.portal_port is not None:
+            url = f"http://localhost:{self.portal_port}/#/rooms/{room_id}"
+            print(f"! Room {room_id}: collaboration.md changed in the same place on two devices. Resolve it: {url}")
+            webbrowser.open(url)
 
     # Shared clipboard -------------------------------------------------------------
 
