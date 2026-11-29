@@ -30,7 +30,7 @@ from rigsby_client.watch.browser import BrowserWatcher
 from rigsby_client.watch.triggers import (DEFAULT_TRIGGERS, Match, TriggerMatcher, extract_code, load_triggers, triggers_path)
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
-from rigsby_client.voice.ui import Button, OverlayUI
+from rigsby_client.voice.ui import Button, ElsewhereUI, OverlayUI
 
 # A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
 # exit. Harmless, so keep it out of the terminal (the tracker reads this when it starts).
@@ -90,7 +90,8 @@ class Listener:
         self.overlay = MirrorSurface(Overlay(), self.hub)
         # Questions and approvals from runs started elsewhere (the phone, another laptop) are shown here too,
         # instead of being refused: answered with the panel's buttons, by holding fn, or in the portal.
-        self.link.fallback_ui = OverlayUI(self.overlay, threading.Event(), hub=self.hub)
+        self.link.fallback_ui = ElsewhereUI(
+            self.overlay, lambda run_id: self.link.request("run.cancel", {"run_id": run_id}, timeout=15), hub=self.hub)
         self._start_portal()
 
         if not accessibility_trusted(prompt=True):

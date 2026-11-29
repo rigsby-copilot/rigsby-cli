@@ -320,14 +320,20 @@ class ServerLink:
             return run.ui
         return self.fallback_ui
 
+    def _ui_for(self, run_id: str | None):
+        ui = self._ui(run_id)
+        if ui is not None and ui is self.fallback_ui and hasattr(ui, "begin"):
+            ui.begin(run_id)   # a run started elsewhere: Stop cancels that run
+        return ui
+
     def _confirm(self, p: dict[str, Any]) -> dict[str, Any]:
-        ui = self._ui(p.get("run_id"))
+        ui = self._ui_for(p.get("run_id"))
         if ui is None:
             raise RemoteError("no_ui", "This laptop has nowhere to show the approval")
         return {"approved": bool(ui.confirm(str(p.get("action", "")), list(p.get("reasons") or [])))}
 
     def _ask(self, p: dict[str, Any]) -> dict[str, Any]:
-        ui = self._ui(p.get("run_id"))
+        ui = self._ui_for(p.get("run_id"))
         if ui is None:
             raise RemoteError("no_ui", "This laptop has nowhere to show the question")
         return {"answer": str(ui.ask(str(p.get("question", ""))))}
@@ -347,6 +353,9 @@ class ServerLink:
             return
         run = self.active_run
         if run is None or not run.accepts(p.get("run_id")):
+            if name == "run.finished" and hasattr(self.fallback_ui, "finished"):
+                task = p.get("task") or {}
+                self.fallback_ui.finished(p.get("run_id"), str(task.get("status") or ""), str(task.get("summary") or ""))
             return
         if name == "ui.info":
             run.ui.info(str(p.get("message", "")))

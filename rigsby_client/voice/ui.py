@@ -40,6 +40,7 @@ class OverlayUI:
         self.hub = hub  # rigsby_client.portal.hub.Hub, to show the run in the portal
         self._answer: list[str] | None = None
         self._answered = threading.Event()
+        self.linger: float | None = None  # how long "Approved"/"Denied" stays (None: until the next update)
 
     # Buttons ----------------------------------------------------------------
 
@@ -105,7 +106,8 @@ class OverlayUI:
             self.log("     not approved (timed out or stopped)")
             return False
         self.log(f"     {'approved' if verdict[0] else 'denied'}")
-        self.surface.show("Rigsby", "Approved" if verdict[0] else "Denied", tone="busy", buttons=[self.stop_button()])
+        self.surface.show("Rigsby", "Approved" if verdict[0] else "Denied", tone="busy", buttons=[self.stop_button()],
+                          hide_after=self.linger)
         return verdict[0]
 
     def ask(self, question: str) -> str:
@@ -148,3 +150,57 @@ class OverlayUI:
             if event.wait(0.2):
                 return not self.cancel_event.is_set()
         return False
+
+
+class ElsewhereUI(OverlayUI):
+    """Questions and approvals from a run started on another device (the phone, another laptop).
+
+    This laptop doesn't follow that run's steps, so the panel must not wait for them: Stop cancels the
+    run on the server (`cancel_run`), "Approved" and an answer show briefly, and when the run finishes
+    (`finished`, from the server's run.finished) the panel says so and clears. Each question starts with
+    a fresh stop flag, so stopping one run never declines the next run's questions.
+    """
+
+    def __init__(self, surface: Surface, cancel_run: Callable[[str], None], log: Callable[[str], None] = print,
+                 hub=None):
+        super().__init__(surface, threading.Event(), log=log, hub=hub)
+        self.cancel_run = cancel_run
+        self.run_id: str | None = None
+        self.linger = 4.0
+
+    def begin(self, run_id: str | None) -> None:
+        """A question or approval from `run_id` is about to be shown."""
+        if run_id != self.run_id or not self.cancel_event.is_set():
+            self.cancel_event = threading.Event()
+        self.run_id = run_id
+
+    def stop(self) -> None:
+        self.cancel_event.set()
+        self._answered.set()
+        run_id = self.run_id
+        if run_id:
+            threading.Thread(target=self._cancel, args=(run_id,), daemon=True, name="rigsby-cancel-elsewhere").start()
+        # Cleared by finished(); hidden anyway if the end never arrives (e.g. the connection dropped).
+        self.surface.show("Stopping…", "Rigsby stops after the current action.", tone="busy", hide_after=30)
+
+    def _cancel(self, run_id: str) -> None:
+        try:
+            self.cancel_run(run_id)
+        except Exception as e:  # noqa: BLE001 - offline: the run goes on, say so
+            self.log(f"! Couldn't stop the run: {e}")
+            self.surface.show("Couldn't stop it", str(e)[:200], tone="error", hide_after=6)
+
+    def ask(self, question: str) -> str:
+        answer = super().ask(question)
+        if not self.cancel_event.is_set():
+            self.surface.show("Rigsby", "Answered" if answer else "Skipped", tone="busy", hide_after=self.linger)
+        return answer
+
+    def finished(self, run_id: str | None, status: str, summary: str) -> None:
+        """That run ended: if this panel is showing it, say how and clear."""
+        if run_id is None or run_id != self.run_id:
+            return
+        self.run_id = None
+        self.cancel_event = threading.Event()
+        title = {"completed": "Done", "cancelled": "Stopped"}.get(status, "Couldn't finish")
+        self.surface.show(title, summary, tone="ok" if status == "completed" else "info", hide_after=6)
