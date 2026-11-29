@@ -78,6 +78,8 @@ class Listener:
                 self.heartbeat.update(connected=connected, message=message)
 
         self.link.on_state = on_state
+        # Signed out by the server: stop, as `rigsby stop` would (the data stays on this laptop).
+        self.link.on_signed_out = lambda: os.kill(os.getpid(), signal.SIGTERM)
         from rigsby_client import jobs, rooms, slack_agent
 
         self.jobs = jobs.attach(self.link, on_any_change=self.hub.jobs_changed)

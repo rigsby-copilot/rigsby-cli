@@ -174,6 +174,7 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
     heartbeat.update(message="Connecting")
 
     done = threading.Event()
+    link.on_signed_out = done.set   # signed out by the server: stop (the data stays here)
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: done.set())
     while not done.wait(1.0):
