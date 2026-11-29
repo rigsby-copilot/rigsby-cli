@@ -134,6 +134,17 @@ export interface RoomMember {
   left_at?: number;
 }
 
+export interface RoomMessage {
+  id: string;
+  from: string;
+  name: string;
+  /** Who it's for (emails); empty means everyone. Every member can read every message. */
+  to: string[];
+  text: string;
+  at: number;
+  via: string;
+}
+
 export interface Room {
   room: string;
   active: boolean;
@@ -146,7 +157,12 @@ export interface Room {
   left_at: number;
   members: RoomMember[];
   collaboration: string;
+  messages: RoomMessage[];
   conflict: boolean;
+  /** Set when another, older room has the same ID and passkey: the two never merge. */
+  duplicate_of: { owner: string; created_at: number } | null;
+  /** For a room you left: the read-only backup this was read from ("" for a current room). */
+  snapshot: string;
 }
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -182,6 +198,8 @@ export const api = {
     request<Room>("PUT", `/api/rooms/${room}/collaboration`, { text, base }),
   setResponsibilities: (room: string, responsibilities: string) =>
     request<Room>("PUT", `/api/rooms/${room}/me`, { responsibilities }),
+  sendMessage: (room: string, text: string, to: string[]) =>
+    request<RoomMessage>("POST", `/api/rooms/${room}/messages`, { text, to }),
   roomConflict: (room: string) => request<MemoryConflict>("GET", `/api/rooms/${room}/conflict`),
   resolveRoom: (room: string, text: string) => request<Room>("POST", `/api/rooms/${room}/resolve`, { text }),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`, {}),
@@ -223,6 +241,8 @@ export function describeAction(a: Action): string {
       return `Waited for you: ${s("reason")}`;
     case "remember":
       return `Noted: ${s("note")}`;
+    case "room_message":
+      return `Message in ${s("room")} to ${s("to") || "everyone"}: “${s("text")}”`;
     case "done":
       return `Done: ${s("summary")}`;
     case "fail":

@@ -870,3 +870,26 @@ main {
   display: grid;
   gap: 8px;
 }
+
+.messages {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 12px;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.messages li {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.08));
+}
+.messages li.mine {
+  opacity: 0.85;
+}
+.message-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

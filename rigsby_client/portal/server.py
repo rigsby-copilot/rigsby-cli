@@ -20,6 +20,7 @@ and anything that changes state must come from the portal's own origin with a JS
     POST /api/rooms/<id>/leave
     PUT  /api/rooms/<id>/collaboration  {"text", "base"}: 409 if it changed since base
     PUT  /api/rooms/<id>/me    {"responsibilities"}
+    POST /api/rooms/<id>/messages {"text", "to"?: [name or email]}: a message to the room (default: everyone)
     GET  /api/rooms/<id>/conflict, POST /api/rooms/<id>/resolve {"text"}: collaboration.md changed on two devices
     POST /api/presence         {"focused"}: the portal tab is focused (hides the overlay)
     POST /api/buttons/<id>     press a button on the current panel
@@ -147,6 +148,9 @@ class RemoteBackend:
 
     def set_responsibilities(self, room: str, text: str) -> dict[str, Any]:
         return self._rooms().set_responsibilities(room, text)
+
+    def send_message(self, room: str, text: str, to: list[str]) -> dict[str, Any]:
+        return self._rooms().send(room, text, to)
 
     def room_conflict(self, room: str) -> dict[str, Any] | None:
         c = self._rooms().conflict(room)
@@ -381,6 +385,11 @@ def _make_handler(server: PortalServer):
                 return self._json(backend.set_responsibilities(room, str(body.get("responsibilities") or "")))
             if not isinstance(text, str):
                 return self._error(400, "text must be a string")
+            if method == "POST" and what == "messages":
+                to = body.get("to") or []
+                if not isinstance(to, list) or not all(isinstance(t, str) for t in to):
+                    return self._error(400, "to must be a list of names or emails")
+                return self._json(backend.send_message(room, text, to))
             if method == "PUT" and what == "collaboration":
                 base = body.get("base")
                 try:

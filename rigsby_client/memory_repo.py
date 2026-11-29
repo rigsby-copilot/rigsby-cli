@@ -31,6 +31,10 @@ class MemoryRepoError(Exception):
     pass
 
 
+class RefusedHistory(MemoryRepoError):
+    """A peer's history this repository won't take (rooms.py: renamed files, another room): skipped, not an error."""
+
+
 class MemoryConflict(Exception):
     """The memory changed since the editor loaded it (an edit based on an older text)."""
 
@@ -265,6 +269,11 @@ class MemoryRepo:
                     raise MemoryRepoError("The peer's history does not fit this repository.")
                 self._git("fetch", "-q", str(path), f"+{BRANCH}:{PEER_REF}")
             peer = self._out("rev-parse", PEER_REF)
+            try:
+                self.check_peer(peer)
+            except MemoryRepoError:
+                self._git("update-ref", "-d", PEER_REF, check=False)
+                raise
             head = self.head()
             if head is None:
                 self._git("reset", "-q", "--hard", peer)
@@ -290,6 +299,9 @@ class MemoryRepo:
             self._git("merge", "--abort", check=False)
             (self._git_dir() / CONFLICT_MARK).write_text(peer)
             return "conflict"
+
+    def check_peer(self, peer: str) -> None:
+        """Raise MemoryRepoError to refuse a peer's history before anything is merged (rooms.py)."""
 
     def _is_ancestor(self, a: str, b: str) -> bool:
         return self._git("merge-base", "--is-ancestor", a, b, check=False).returncode == 0
