@@ -893,3 +893,9 @@ main {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.messages li.request {
+  border-left: 3px solid var(--accent, #6b8afd);
+}
+.messages li code {
+  font-size: 0.9em;
+}

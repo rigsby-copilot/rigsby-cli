@@ -97,26 +97,58 @@ function NewRoom({ onDone }: { onDone: (room: string) => void }) {
 function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
   const [text, setText] = useState("");
   const [to, setTo] = useState("");
+  const [asking, setAsking] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const others = room.members.filter((m) => !m.left_at && m.email !== room.you);
   const nameOf = (email: string) =>
     email === room.you ? "you" : room.members.find((m) => m.email === email)?.name || email;
-  const line = (m: RoomMessage) => (
-    <li key={m.id} className={m.from === room.you ? "mine" : ""}>
-      <div className="muted">
-        <strong>{m.from === room.you ? "You" : m.name}</strong>
-        {m.via === "rigsby" ? " (via Rigsby)" : ""} → {m.to.length ? m.to.map(nameOf).join(", ") : "everyone"} ·{" "}
-        {timeAgo(m.at)}
-      </div>
-      <div className="message-text">{m.text}</div>
-    </li>
-  );
+  // A request's status: the latest reply from the member it was for.
+  const replies = new Map<string, RoomMessage>();
+  for (const m of room.messages) if (m.kind === "reply" && m.re) replies.set(m.re, m);
+  const decline = (id: string) =>
+    api.replyRequest(id, "declined", window.prompt("Why? (optional)") ?? "").then(onSent, (e: Error) =>
+      setStatus(e.message),
+    );
+  const line = (m: RoomMessage) => {
+    const reply = m.kind === "request" ? replies.get(m.id) : undefined;
+    const forMe = m.kind === "request" && m.to.includes(room.you);
+    return (
+      <li key={m.id} className={`${m.from === room.you ? "mine" : ""} ${m.kind}`}>
+        <div className="muted">
+          <strong>{m.from === room.you ? "You" : m.name}</strong>
+          {m.via === "rigsby" ? " (via Rigsby)" : ""}
+          {m.kind === "request"
+            ? ` asks ${m.to.map(nameOf).join(", ")}'s Rigsby`
+            : m.kind === "reply"
+              ? ` → ${m.to.map(nameOf).join(", ")}: ${m.status}`
+              : ` → ${m.to.length ? m.to.map(nameOf).join(", ") : "everyone"}`}{" "}
+          · {timeAgo(m.at)}
+        </div>
+        <div className="message-text">{m.text}</div>
+        {m.kind === "request" && (
+          <div className="muted">
+            Request {m.id.slice(0, 8)}: {reply ? reply.status : "waiting for an answer"}
+            {forMe && !reply && room.active && (
+              <>
+                {" "}· Accept it in a terminal, where Rigsby asks you before each sensitive step:{" "}
+                <code>rigsby room accept {m.id.slice(0, 8)}</code>{" "}
+                <button type="button" onClick={() => decline(m.id)}>
+                  Decline
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </li>
+    );
+  };
   const send = (e: FormEvent) => {
     e.preventDefault();
     setStatus("Sending…");
-    api.sendMessage(room.room, text, to ? [to] : []).then(
+    api.sendMessage(room.room, text, to ? [to] : [], asking ? "request" : "message").then(
       () => {
         setText("");
+        setAsking(false);
         setStatus(null);
         onSent();
       },
@@ -137,7 +169,7 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
       )}
       {room.active && (
         <form className="row add-note" onSubmit={send}>
-          <select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)}>
+          <select aria-label="To" value={to} onChange={(e) => { setTo(e.target.value); if (!e.target.value) setAsking(false); }}>
             <option value="">Everyone</option>
             {others.map((m) => (
               <option key={m.email} value={m.email}>
@@ -145,15 +177,19 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
               </option>
             ))}
           </select>
+          <label className="muted" title="Ask their Rigsby to do this; it runs only if they accept">
+            <input type="checkbox" checked={asking} disabled={!to} onChange={(e) => setAsking(e.target.checked)} /> Ask
+            their Rigsby
+          </label>
           <input
             aria-label="Message"
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="Message the room"
+            placeholder={asking ? "What should their Rigsby do?" : "Message the room"}
             maxLength={2000}
           />
-          <button className="primary" type="submit" disabled={!text.trim()}>
-            Send
+          <button className="primary" type="submit" disabled={!text.trim() || (asking && !to)}>
+            {asking ? "Ask" : "Send"}
           </button>
         </form>
       )}

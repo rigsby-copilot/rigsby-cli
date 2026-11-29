@@ -143,6 +143,16 @@ export interface RoomMessage {
   text: string;
   at: number;
   via: string;
+  kind: "message" | "request" | "reply";
+  status?: string;
+  re?: string;
+}
+
+export interface RoomRequest extends RoomMessage {
+  room: string;
+  status: string;
+  reply: string;
+  replied_at: number;
 }
 
 export interface Room {
@@ -198,8 +208,11 @@ export const api = {
     request<Room>("PUT", `/api/rooms/${room}/collaboration`, { text, base }),
   setResponsibilities: (room: string, responsibilities: string) =>
     request<Room>("PUT", `/api/rooms/${room}/me`, { responsibilities }),
-  sendMessage: (room: string, text: string, to: string[]) =>
-    request<RoomMessage>("POST", `/api/rooms/${room}/messages`, { text, to }),
+  sendMessage: (room: string, text: string, to: string[], kind: "message" | "request" = "message") =>
+    request<RoomMessage>("POST", `/api/rooms/${room}/messages`, { text, to, kind }),
+  roomRequests: () => request<{ incoming: RoomRequest[]; outgoing: RoomRequest[] }>("GET", "/api/rooms/requests"),
+  replyRequest: (id: string, status: string, text = "") =>
+    request<RoomRequest>("POST", `/api/rooms/requests/${id}/reply`, { status, text }),
   roomConflict: (room: string) => request<MemoryConflict>("GET", `/api/rooms/${room}/conflict`),
   resolveRoom: (room: string, text: string) => request<Room>("POST", `/api/rooms/${room}/resolve`, { text }),
   cancelJob: (id: string) => request<Job>("POST", `/api/jobs/${id}/cancel`, {}),
@@ -243,6 +256,8 @@ export function describeAction(a: Action): string {
       return `Noted: ${s("note")}`;
     case "room_message":
       return `Message in ${s("room")} to ${s("to") || "everyone"}: “${s("text")}”`;
+    case "room_request":
+      return `Ask ${s("to")}'s Rigsby in ${s("room")}: “${s("text")}”`;
     case "done":
       return `Done: ${s("summary")}`;
     case "fail":

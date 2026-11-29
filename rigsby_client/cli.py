@@ -526,6 +526,25 @@ def cmd_input(args: argparse.Namespace) -> int:
     return 0
 
 
+def run_objective(objective: str, *, source: str = "cli", model: str | None = None, max_steps: int | None = None):
+    """Runs `objective` here, in the terminal (approvals and questions are asked here). Ctrl-C stops it."""
+    link = _link()
+    cancel = threading.Event()
+    print(f"Objective: {objective}  (Ctrl-C to stop)")
+    result: list = []
+    worker = threading.Thread(target=lambda: result.append(remote_run(
+        link, objective, ConsoleUI(), cancel=cancel, source=source, model=model, max_steps=max_steps)), daemon=True)
+    worker.start()
+    try:
+        while worker.is_alive():
+            worker.join(0.25)
+    except KeyboardInterrupt:
+        print("\nStopping after the current action…")
+        cancel.set()
+        worker.join(30)
+    return result[0] if result else None
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     objective = " ".join(args.objective).strip() or input("What should Rigsby do? ").strip()
     if not objective:
