@@ -878,6 +878,10 @@ def build_parser() -> argparse.ArgumentParser:
     asub.add_parser("remove", help="forget Atlas")
     p.set_defaults(func=cmd_atlas, action=None)
 
+    from rigsby_client.room_cli import add_parser as add_room_parser
+
+    add_room_parser(sub)
+
     p = sub.add_parser("memory", help="the notes Rigsby keeps (on this laptop, synced with your other devices)")
     msub = p.add_subparsers(dest="action")
     msub.add_parser("list", help="show the notes (default)")
