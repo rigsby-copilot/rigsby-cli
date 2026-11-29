@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, type Room } from "./api";
+import { api, type Room, type RoomMessage } from "./api";
 import { timeAgo } from "./hooks";
 import { ConflictResolver } from "./MemoryView";
 
@@ -93,6 +93,75 @@ function NewRoom({ onDone }: { onDone: (room: string) => void }) {
   );
 }
 
+/** The room's messages, newest last, and a box to send one (to everyone or one member). */
+function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
+  const [text, setText] = useState("");
+  const [to, setTo] = useState("");
+  const [status, setStatus] = useState<string | null>(null);
+  const others = room.members.filter((m) => !m.left_at && m.email !== room.you);
+  const nameOf = (email: string) =>
+    email === room.you ? "you" : room.members.find((m) => m.email === email)?.name || email;
+  const line = (m: RoomMessage) => (
+    <li key={m.id} className={m.from === room.you ? "mine" : ""}>
+      <div className="muted">
+        <strong>{m.from === room.you ? "You" : m.name}</strong>
+        {m.via === "rigsby" ? " (via Rigsby)" : ""} → {m.to.length ? m.to.map(nameOf).join(", ") : "everyone"} ·{" "}
+        {timeAgo(m.at)}
+      </div>
+      <div className="message-text">{m.text}</div>
+    </li>
+  );
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    setStatus("Sending…");
+    api.sendMessage(room.room, text, to ? [to] : []).then(
+      () => {
+        setText("");
+        setStatus(null);
+        onSent();
+      },
+      (err: Error) => setStatus(`Not sent: ${err.message}`),
+    );
+  };
+  return (
+    <>
+      <h3>Messages</h3>
+      <p className="muted">
+        Every member can read every message; “to” says who it's for and who is notified. Every member's Rigsby sees
+        the latest ones.
+      </p>
+      {room.messages.length === 0 ? (
+        <p className="muted">No messages yet.</p>
+      ) : (
+        <ul className="messages">{room.messages.map(line)}</ul>
+      )}
+      {room.active && (
+        <form className="row add-note" onSubmit={send}>
+          <select aria-label="To" value={to} onChange={(e) => setTo(e.target.value)}>
+            <option value="">Everyone</option>
+            {others.map((m) => (
+              <option key={m.email} value={m.email}>
+                {m.name || m.email}
+              </option>
+            ))}
+          </select>
+          <input
+            aria-label="Message"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="Message the room"
+            maxLength={2000}
+          />
+          <button className="primary" type="submit" disabled={!text.trim()}>
+            Send
+          </button>
+        </form>
+      )}
+      {status && <p className="muted">{status}</p>}
+    </>
+  );
+}
+
 /** One room: its members and their responsibilities, yours to edit, and the shared collaboration.md. */
 function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => void; onLeft: () => void }) {
   const [saved, setSaved] = useState(room.collaboration);
@@ -160,6 +229,19 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
         )}
       </div>
 
+      {room.duplicate_of && (
+        <p className="error-text">
+          Another room with this ID and passkey already existed (created by {room.duplicate_of.owner}). The two are
+          never merged: leave this one and create a room with a new ID.
+        </p>
+      )}
+      {room.snapshot && (
+        <p className="muted">
+          A read-only backup from when you left, not the live room. Joining again starts a fresh copy from the
+          members. Saved at {room.snapshot}
+        </p>
+      )}
+
       <h3>Members</h3>
       <ul className="members">
         {people.map((m) => (
@@ -195,6 +277,8 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
           </button>
         </form>
       )}
+
+      <Messages room={room} onSent={onChanged} />
 
       <h3>collaboration.md</h3>
       <p className="muted">
