@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -85,10 +86,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
     from rigsby_client.server_link import clean_user_name, set_user_name
 
-    url = server_url()
+    from rigsby_client.server_link import clean_server_url
+
     existing = load_settings()
     try:
-        if existing is not None and not args.email:
+        if args.server:
+            url = clean_server_url(args.server)
+        elif existing is not None and not os.environ.get("RIGSBY_SERVER_URL", "").strip():
+            url = existing.url          # signing in again: the same server unless told otherwise
+        else:
+            url = server_url()
+    except ValueError as e:
+        print(e)
+        return 1
+    try:
+        if existing is not None and not args.email and not (args.server and url != existing.url):
             print(f"Already set up as {existing.email or '?'} on {display_url(existing.url)}"
                   + (f", as {existing.user_name}." if existing.user_name else "."))
             if input("Sign in again? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -103,7 +115,9 @@ def cmd_setup(args: argparse.Namespace) -> int:
             if error:
                 print(error)
             else:
-                print(f"If {email} can use this server, a 6-digit code is on its way (from no-reply@rigsby.rahulbaradol.in).")
+                print(f"Signing in to {display_url(url)}. If {email} may use this server, a 6-digit code is on its way.")
+                print("  No code? This server lets in only the emails its owner allows. To use your own server: "
+                      "rigsby setup --server https://your-server")
             return input("Code: ")
 
         key = enroll(url, email, ask_code, name=args.name)
@@ -115,7 +129,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         print(f"Not signed in: {e.message}")
         return 1
     except ServerUnavailable as e:
-        print(f"Could not connect: {e}")
+        print(f"Could not connect to {display_url(url)}: {e}")
+        print("  Another server? rigsby setup --server https://your-server")
         return 1
     except (KeyboardInterrupt, EOFError):
         print()
@@ -781,6 +796,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--email", help="your email on the server's profile (prompted if omitted)")
     p.add_argument("--name", help="a name for this laptop (default: its host name)")
     p.add_argument("--your-name", help="your name, for your bots: “<name> (rigsby)” (asked for if omitted)")
+    p.add_argument("--server", metavar="URL",
+                   help="the Rigsby server to sign in to, e.g. https://rigsby.example.com (default: the one this "
+                        "laptop is signed in to, else the one built in); kept for later commands")
     p.set_defaults(func=cmd_setup)
     sub.add_parser("signout", help="stop Rigsby and delete this laptop's key").set_defaults(func=cmd_signout)
 

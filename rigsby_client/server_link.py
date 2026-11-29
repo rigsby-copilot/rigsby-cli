@@ -51,8 +51,9 @@ DEFAULT_SERVER_URL = "https://server.rigsby.rahulbaradol.in"
 
 
 def server_url() -> str:
-    """The Rigsby server this client talks to: set at build time from RIGSBY_SERVER_URL (client/hatch_build.py
-    writes it into rigsby_client/_build.py). RIGSBY_SERVER_URL in the environment overrides it, for development."""
+    """The Rigsby server `rigsby setup` signs in to by default: set at build time from RIGSBY_SERVER_URL
+    (client/hatch_build.py writes it into rigsby_client/_build.py). RIGSBY_SERVER_URL in the environment
+    overrides it, and `rigsby setup --server URL` picks another server (kept in server.json after that)."""
     url = os.environ.get("RIGSBY_SERVER_URL", "").strip()
     if not url:
         try:
@@ -152,6 +153,35 @@ def normalize_url(url: str) -> str:
     for suffix in ("/ws/laptop", "/ws/phone"):
         if url.endswith(suffix):
             url = url[: -len(suffix)]
+    return url
+
+
+def clean_server_url(text: str) -> str:
+    """A server given to `rigsby setup --server`: https://host, wss://host or host (-> wss://host), with an
+    optional :port. Plain ws:// / http:// only for this machine or a private network (the sign-in code
+    crosses it)."""
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("Give the server's address, e.g. https://rigsby.example.com")
+    if "://" not in text:
+        text = "wss://" + text
+    url = normalize_url(text)
+    parts = urlsplit(url)
+    if parts.scheme not in ("ws", "wss") or not parts.hostname or parts.path not in ("", "/") or parts.query \
+            or parts.fragment or parts.username or parts.password:
+        raise ValueError(f"{text} isn't a server address; use e.g. https://rigsby.example.com or wss://host:8770")
+    if parts.scheme == "ws":
+        host = parts.hostname
+        try:
+            private = ipaddress.ip_address(host).is_private or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            private = host == "localhost" or host.endswith(".local")
+        if not private:
+            raise ValueError("Use https:// (or wss://) for a server on the internet; plain http:// and ws:// are "
+                             "only for this machine or your own network.")
     return url
 
 
