@@ -439,7 +439,8 @@ def attach(link, open_url: Callable[[str], None] | None = None) -> Rooms:
     from rigsby_client.memory_sync import open_repo
 
     email = link.settings.email
-    rooms = Rooms(lambda: open_repo(email), email, name=(email.split("@")[0] if email else "") or "me")
+    name = getattr(link.settings, "user_name", "") or (email.split("@")[0] if email else "") or "me"
+    rooms = Rooms(lambda: open_repo(email), email, name=name)
     if open_url is not None:
         rooms.on_conflict = open_url
     link.take_rooms(rooms)

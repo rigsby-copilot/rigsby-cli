@@ -8,6 +8,7 @@ import time
 import pytest
 
 from rigsby_client import connector_keys as keys
+from rigsby_client.server_link import save_settings
 from rigsby_client.slack_agent import SlackAgent
 from rigsby_core.models.task import Task, TaskStatus
 
@@ -75,6 +76,7 @@ def event(text, user=ME, thread=None, n=[0]):
 @pytest.fixture()
 def slack(tmp_path, monkeypatch):
     monkeypatch.setenv("RIGSBY_HOME", str(tmp_path))
+    save_settings("wss://rigsby.example", b"k" * 32, "you@example.com", "Asha")
     keys.set_slack(user_token=USER, bot_token=BOT, app_token=APP)
     return FakeSlack()
 
@@ -152,6 +154,7 @@ def test_stop_in_the_thread_cancels_the_run(slack):
 
 def test_without_all_three_tokens_it_stays_off(tmp_path, monkeypatch):
     monkeypatch.setenv("RIGSBY_HOME", str(tmp_path))
+    save_settings("wss://rigsby.example", b"k" * 32, "you@example.com", "Asha")
     keys.set_slack(user_token=USER, bot_token=BOT)            # no app token: no Socket Mode
     fake = FakeSlack()
     agent = SlackAgent(link=None, api=fake.api, connect=lambda url: fake.socket, busy=lambda: False).start()

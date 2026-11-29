@@ -68,6 +68,7 @@ class ServerSettings:
     key_id: str
     paired_at: float
     email: str = ""
+    user_name: str = ""   # what you're called: your bots are "<name> (rigsby)" (`rigsby setup` asks)
 
     @property
     def key(self) -> bytes:
@@ -88,15 +89,36 @@ def load_settings() -> ServerSettings | None:
         return None
 
 
-def save_settings(url: str, key: bytes, email: str = "") -> Path:
+MAX_USER_NAME = 25   # "<name> (rigsby)" must fit a Slack app name (35 characters)
+
+
+def clean_user_name(name: str) -> str:
+    return " ".join(str(name or "").split())[:MAX_USER_NAME].strip()
+
+
+def save_settings(url: str, key: bytes, email: str = "", user_name: str = "") -> Path:
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    settings = ServerSettings(normalize_url(url), crypto.b64(key), crypto.key_id(key), time.time(), email)
+    settings = ServerSettings(normalize_url(url), crypto.b64(key), crypto.key_id(key), time.time(), email,
+                              clean_user_name(user_name))
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(asdict(settings), f, indent=2)
     os.chmod(path, 0o600)
     return path
+
+
+def set_user_name(name: str) -> ServerSettings:
+    """Rename yourself without signing in again (the key and the rest stay)."""
+    settings = load_settings()
+    if settings is None:
+        raise ValueError("This laptop isn't signed in yet: rigsby setup")
+    settings.user_name = clean_user_name(name)
+    path = settings_path()
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(asdict(settings), f, indent=2)
+    return settings
 
 
 def forget_settings() -> bool:

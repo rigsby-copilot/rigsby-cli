@@ -51,6 +51,14 @@ def _save(data: dict[str, Any]) -> None:
     os.replace(tmp, target)
 
 
+def _require_signed_in() -> None:
+    """Keys belong to a profile, so this laptop must be signed in to the Rigsby server first."""
+    from rigsby_client.server_link import load_settings
+
+    if load_settings() is None:
+        raise KeysError("Sign in to your Rigsby server first: rigsby setup")
+
+
 def forget() -> bool:
     try:
         path().unlink()
@@ -66,6 +74,7 @@ SLACK_TOKENS = {"user_token": "xoxp-", "bot_token": "xoxb-", "app_token": "xapp-
 
 def set_slack(**tokens: str | None) -> None:
     """Set any of user_token, bot_token, app_token (None or "" leaves one as it is)."""
+    _require_signed_in()
     data = load()
     slack = dict(data.get("slack") or {})
     for name, value in tokens.items():
@@ -89,27 +98,39 @@ def set_signoff(text: str) -> None:
     _save(data)
 
 
-# Paste into api.slack.com/apps > Create New App > From a manifest (`rigsby slack manifest`).
-SLACK_MANIFEST: dict[str, Any] = {
-    "display_information": {"name": "Rigsby", "description": "Your Rigsby, in Slack"},
-    "features": {
-        "app_home": {"home_tab_enabled": False, "messages_tab_enabled": True, "messages_tab_read_only_enabled": False},
-        "bot_user": {"display_name": "Rigsby", "always_online": True},
-        "assistant_view": {"assistant_description": "Tell Rigsby what to do on your phone and laptops."},
-    },
-    "oauth_config": {"scopes": {
-        "user": ["chat:write", "im:write", "users:read", "channels:read", "groups:read"],
-        "bot": ["assistant:write", "chat:write", "im:history", "im:read", "im:write",
-                "users:read", "channels:read", "groups:read"],
-    }},
-    "settings": {
-        "event_subscriptions": {"bot_events": ["assistant_thread_started", "message.im"]},
-        "interactivity": {"is_enabled": False},
-        "org_deploy_enabled": False,
-        "socket_mode_enabled": True,
-        "token_rotation_enabled": False,
-    },
-}
+def bot_name(user_name: str) -> str:
+    """What your bots are called in Slack (and other messaging apps): "<name> (rigsby)"."""
+    return f"{user_name.strip()} (rigsby)"
+
+
+def bot_description(user_name: str) -> str:
+    return f"{user_name.strip()}'s Rigsby, co-pilot"
+
+
+def slack_manifest(user_name: str) -> dict[str, Any]:
+    """Paste into api.slack.com/apps > Create New App > From a manifest (`rigsby slack manifest`)."""
+    name, description = bot_name(user_name)[:35], bot_description(user_name)[:140]
+    return {
+        "display_information": {"name": name, "description": description},
+        "features": {
+            "app_home": {"home_tab_enabled": False, "messages_tab_enabled": True,
+                         "messages_tab_read_only_enabled": False},
+            "bot_user": {"display_name": name, "always_online": True},
+            "assistant_view": {"assistant_description": description},
+        },
+        "oauth_config": {"scopes": {
+            "user": ["chat:write", "im:write", "users:read", "channels:read", "groups:read"],
+            "bot": ["assistant:write", "chat:write", "im:history", "im:read", "im:write",
+                    "users:read", "channels:read", "groups:read"],
+        }},
+        "settings": {
+            "event_subscriptions": {"bot_events": ["assistant_thread_started", "message.im"]},
+            "interactivity": {"is_enabled": False},
+            "org_deploy_enabled": False,
+            "socket_mode_enabled": True,
+            "token_rotation_enabled": False,
+        },
+    }
 
 
 def slack_app_token() -> str:
@@ -121,6 +142,7 @@ def slack_app_token() -> str:
 # --- GitHub --------------------------------------------------------------------------------------
 
 def set_github(token: str | None = None, default_repo: str | None = None) -> None:
+    _require_signed_in()
     data = load()
     github = data.setdefault("github", {})
     if token is not None:
@@ -148,6 +170,7 @@ def check_atlas_url(url: str) -> str:
 
 
 def set_atlas(url: str, token: str) -> None:
+    _require_signed_in()
     url = check_atlas_url(url)
     if not valid_token(token):
         raise KeysError("That doesn't look like an Atlas API token (`atlas token`).")
