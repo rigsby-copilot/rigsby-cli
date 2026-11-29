@@ -164,11 +164,12 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
             link.on_memory_conflict = open_resolver
         except OSError as e:
             print(f"Portal not started (port {portal_port}: {e}).", flush=True)
-    from rigsby_client import jobs, rooms
+    from rigsby_client import jobs, rooms, slack_agent
 
     laptop_jobs = jobs.attach(link)
     rooms.attach(link, open_url=(lambda room_id: webbrowser.open(f"{server.url}/#/rooms/{room_id}"))
                  if server is not None else None)
+    slack = slack_agent.attach(link)
     link.keep_connected()
     heartbeat.update(message="Connecting")
 
@@ -178,6 +179,7 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
     while not done.wait(1.0):
         pass
     laptop_jobs.stop()
+    slack.stop()
     link.close()
     if server is not None:
         server.stop()

@@ -417,6 +417,9 @@ def remote_run(link: ServerLink, objective: str, ui, *, cancel: threading.Event 
                previous: str | None = None, model: str | None = None, max_steps: int | None = None) -> Task:
     """Runs `objective` on the server, showing it on `ui`. Blocks until the run ends."""
     cancel = cancel or threading.Event()
+    current = getattr(link, "active_run", None)
+    if current is not None and not current.done.is_set():   # e.g. a Slack run while a voice run goes on
+        return _failed(objective, "Rigsby is already working on something from this laptop.")
     run = RemoteRun(ui)
     link.active_run = run
     try:
@@ -454,7 +457,8 @@ def remote_run(link: ServerLink, objective: str, ui, *, cancel: threading.Event 
                     pass
         return run.task  # type: ignore[return-value]
     finally:
-        link.active_run = None
+        if link.active_run is run:
+            link.active_run = None
 
 
 def _failed(objective: str, message: str) -> Task:
