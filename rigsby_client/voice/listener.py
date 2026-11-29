@@ -277,7 +277,7 @@ class Listener:
     # Shared clipboard -------------------------------------------------------------
 
     def _send_clipboard(self) -> None:
-        """⌃⌥C: send this clipboard to your other online devices."""
+        """⌃C: send this clipboard to your other online devices."""
         from rigsby_client import clipboard
 
         def work() -> None:

@@ -1,6 +1,6 @@
 """This laptop's clipboard (text), and sharing it with your other devices (server/rigsby_server/clipboard.py).
 
-Sharing is explicit: `rigsby clip`, or ⌃⌥C while Rigsby runs (`rigsby start`). Text another device
+Sharing is explicit: `rigsby clip`, or ⌃C while Rigsby runs (`rigsby start`). Text another device
 sends lands on this clipboard while Rigsby runs here.
 """
 
