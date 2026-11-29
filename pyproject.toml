@@ -1,6 +1,6 @@
 [project]
 name = "rigsby"
-version = "0.3.1"
+version = "0.3.2"
 description = "Rigsby, your laptop and phone co-pilot: the `rigsby` command, voice, portal and rooms (talks to a Rigsby server)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -27,6 +27,8 @@ requires-python = ">=3.10"
 dependencies = [
     "rigsby-core>=0.3,<0.4",
     "websockets>=13",
+    # Touch ID before the phone draws the unlock pattern (biometric.py).
+    "pyobjc-framework-LocalAuthentication>=10 ; sys_platform == 'darwin'",
 ]
 
 [project.scripts]

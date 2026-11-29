@@ -1,6 +1,6 @@
-"""Each profile's data on this laptop, kept apart: its memory, rooms and Claude Code jobs.
+"""Each profile's data on this laptop, kept apart: its memory, rooms, Claude Code jobs and run history.
 
-    config_dir()/profiles/<sha256(email)[:16]>/   owner.json {"email"}, memory/, rooms/, jobs/
+    config_dir()/profiles/<sha256(email)[:16]>/   owner.json {"email"}, memory/, rooms/, jobs/, runs/
     config_dir()/profiles/local/                   while this laptop isn't signed in
 
 The signed-in email (server.json) picks the folder. Signing out keeps it as a backup, untouched. A
@@ -26,7 +26,7 @@ from pathlib import Path
 
 from rigsby_core import config
 
-KINDS = ("memory", "rooms", "jobs")
+KINDS = ("memory", "rooms", "jobs", "runs")
 LOCAL = "local"
 _lock = threading.Lock()
 

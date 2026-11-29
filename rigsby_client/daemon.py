@@ -164,6 +164,9 @@ def run_headless(heartbeat: Heartbeat, portal_port: int | None) -> int:
         print("This laptop is not set up yet. Run: rigsby setup")
         return 1
     link = ServerLink(settings)
+    from rigsby_client.run_history import RunHistory
+
+    link.run_history = RunHistory()  # this laptop keeps the run history; the server relays it
 
     def on_state(connected: bool, message: str) -> None:
         print(("· " if connected else "! ") + message, flush=True)

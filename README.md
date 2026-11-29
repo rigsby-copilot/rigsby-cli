@@ -16,10 +16,10 @@ rooms. It needs a Rigsby server (`pip install rigsby-server`).
   projects unattended. It asks you before sensitive steps and before every message, workflow and
   request it sends, but it acts on what you tell it. Read the
   [Safety section](https://github.com/rigsby-copilot/rigsby-cli/blob/main/docs/guide.md#safety).
-- **The server keeps your runs.** The server you sign in to runs the agent with its owner's Claude
-  account, and keeps a log of each run on its disk: your task, every step, and screenshots of your
-  phone's screen. Your notes (memory) and rooms pass through it while syncing. It doesn't store those,
-  but whoever runs it could read them. Use a server you run yourself, or one run by someone you trust.
+- **The server is a relay.** The server you sign in to runs the agent with its owner's Claude account.
+  It keeps no runs, screenshots, notes or room contents: each run's steps and screenshots go to your
+  laptops, which keep the history and sync it between themselves through the server, and your notes and
+  rooms only pass through while syncing. Whoever runs it could still read what passes through. Use a server you run yourself, or one run by someone you trust.
 - **Your keys stay on your laptop.** Slack, GitHub and Atlas keys are kept in `~/.config/rigsby` and
   lent to the server only for a run.
 - **Other people reach you only through rooms** you join with a passkey. What they write is treated as

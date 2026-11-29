@@ -224,6 +224,7 @@ class ServerLink:
         # Shared clipboard: text another device sent is put on this clipboard, then this is called (from, text).
         self.on_clipboard: Callable[[str, str], None] | None = None
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
+        self.run_history = None  # run_history.RunHistory; only the background process keeps run history
         # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
         self.jobs = None
         self.rooms = None  # rooms.py: only the background process takes part in rooms
@@ -265,7 +266,8 @@ class ServerLink:
                     handlers={"ui.confirm": self._confirm, "ui.ask": self._ask, **memory.handlers(),
                               "connectors.get": lambda p: (self.connector_keys or connector_keys.for_server)(),
                               **(self.jobs.handlers() if self.jobs is not None else {}),
-                              **(self.rooms.handlers() if self.rooms is not None else {})},
+                              **(self.rooms.handlers() if self.rooms is not None else {}),
+                              **(self.run_history.handlers() if self.run_history is not None else {})},
                     on_event=self._event, on_close=self._closed)
         with self._lock:
             self._peer = peer
@@ -277,6 +279,15 @@ class ServerLink:
             threading.Thread(target=self._catch_up_jobs, daemon=True, name="rigsby-jobs-catch-up").start()
         if self.rooms is not None:
             threading.Thread(target=self.rooms.sync_all, daemon=True, name="rigsby-rooms-sync").start()
+        if self.run_history is not None:
+            threading.Thread(target=self._sync_runs, daemon=True, name="rigsby-runs-sync").start()
+
+    def _sync_runs(self) -> None:
+        """Catch up on runs that ended while this laptop was offline (the server copies them from another laptop)."""
+        try:
+            self.request("runs.sync", {}, timeout=30)
+        except Exception:  # noqa: BLE001 - an older server, or offline again: the next connect tries again
+            pass
 
     def _memory_conflict(self) -> None:
         if self.on_memory_conflict is not None:
@@ -405,7 +416,17 @@ class ServerLink:
         ui = self._ui_for(p.get("run_id"))
         if ui is None:
             raise RemoteError("no_ui", "This laptop has nowhere to show the approval")
-        return {"approved": bool(ui.confirm(str(p.get("action", "")), list(p.get("reasons") or [])))}
+        action, reasons = str(p.get("action", "")), list(p.get("reasons") or [])
+        if not p.get("biometric"):
+            return {"approved": bool(ui.confirm(action, reasons))}
+        # Drawing the phone's unlock pattern: approve, then confirm with a fingerprint here (biometric.py).
+        from rigsby_client import biometric
+
+        has_reader = biometric.available()
+        if has_reader:
+            reasons = [*reasons, "you'll confirm with your fingerprint on this laptop"]
+        approved = bool(ui.confirm(action, reasons))
+        return {"approved": biometric.approve(approved, f"Rigsby: {action}", check_available=lambda: has_reader)}
 
     def _ask(self, p: dict[str, Any]) -> dict[str, Any]:
         ui = self._ui_for(p.get("run_id"))

@@ -70,13 +70,15 @@ npm run build</pre><p>then reload this page. The API is already running.</p></bo
 
 
 class RemoteBackend:
-    """Run history from the Rigsby server (it lives where the agent runs); the memory from this laptop's
-    repo (memory_repo.py), shared with the other devices through the server after every change."""
+    """Run history and the memory from this laptop (run_history.py, memory_repo.py); the server only relays
+    them between the devices."""
 
-    def __init__(self, link, repo_factory=None):
+    def __init__(self, link, repo_factory=None, history=None):
         from rigsby_client.memory_sync import open_repo
+        from rigsby_client.run_history import RunHistory
 
         self.link = link
+        self.history = history or getattr(link, "run_history", None) or RunHistory()
         def default_repo():
             from rigsby_client.server_link import load_settings
 
@@ -92,16 +94,13 @@ class RemoteBackend:
             threading.Thread(target=announce, args=(self.link,), daemon=True, name="rigsby-memory-sync").start()
 
     def list_runs(self) -> list[dict[str, Any]]:
-        return self.link.request("runs.list", {"limit": MAX_RUNS})
+        return self.history.list_runs(MAX_RUNS)
 
     def read_run(self, run_id: str) -> dict[str, Any] | None:
-        return self.link.request("runs.get", {"id": run_id})
+        return self.history.read_run(run_id)
 
     def screenshot(self, run_id: str, name: str) -> bytes | None:
-        from rigsby_core import crypto
-
-        found = self.link.request("runs.screenshot", {"id": run_id, "name": name})
-        return crypto.unb64(found["data_b64"]) if found else None
+        return self.history.screenshot(run_id, name)
 
     def memory(self) -> dict[str, Any]:
         repo = self.repo_factory()

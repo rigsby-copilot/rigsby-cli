@@ -67,8 +67,10 @@ screenshot when Claude asks for one (`see_screen_next`), after a failed action, 
 no accessible elements. Pass `--always-screenshot` to send one every step. Claude finds apps with
 `find_app` (a search of the phone's installed-app list) instead of swiping through the launcher.
 
-Each run writes its screenshots and a `task.json` history on the server, in
-`~/.local/share/rigsby/runs/<timestamp>/`; the portal shows them. Press Ctrl‑C to stop a run (the
+When a run ends, the server hands its steps and screenshots to your laptops that are running Rigsby
+(`rigsby start`) and keeps nothing; each keeps them in its profile folder
+(`~/.config/rigsby/profiles/<profile>/runs/<timestamp>/`), and a laptop that was off catches up from
+another one when it connects. The portal shows them. Press Ctrl‑C to stop a run (the
 server stops after the current action). If the phone isn't connected, phone commands fail at once.
 
 
