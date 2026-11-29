@@ -5,6 +5,7 @@ import stat
 import pytest
 
 from rigsby_client import connector_keys as keys
+from rigsby_client.server_link import forget_settings, save_settings
 
 USER, BOT, APP = "xoxp-1111-2222-usersecret", "xoxb-1111-2222-botsecret", "xapp-1-A111-2222-appsecret"
 
@@ -12,7 +13,25 @@ USER, BOT, APP = "xoxp-1111-2222-usersecret", "xoxb-1111-2222-botsecret", "xapp-
 @pytest.fixture(autouse=True)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("RIGSBY_HOME", str(tmp_path))
+    save_settings("wss://rigsby.example", b"k" * 32, "you@example.com", "Asha")   # signed in
     return tmp_path
+
+
+def test_no_keys_before_signing_in_to_the_rigsby_server():
+    forget_settings()
+    for call in (lambda: keys.set_slack(bot_token=BOT), lambda: keys.set_github(token="ghp_abc123"),
+                 lambda: keys.set_atlas("https://atlas.example.com", "tok")):
+        with pytest.raises(keys.KeysError, match="rigsby setup"):
+            call()
+    assert keys.for_server() == {}
+
+
+def test_the_slack_app_is_named_after_you():
+    manifest = keys.slack_manifest("Asha")
+    assert manifest["display_information"] == {"name": "Asha (rigsby)", "description": "Asha's Rigsby, co-pilot"}
+    assert manifest["features"]["bot_user"]["display_name"] == "Asha (rigsby)"
+    assert manifest["features"]["assistant_view"]["assistant_description"] == "Asha's Rigsby, co-pilot"
+    assert manifest["settings"]["socket_mode_enabled"]
 
 
 def test_keys_are_kept_private_and_lent_as_saved():
@@ -64,3 +83,17 @@ def test_a_damaged_file_lends_nothing(home):
     assert keys.for_server() == {}
     keys.path().write_text(json.dumps({"slack": "x", "other": {"a": 1}}))
     assert keys.for_server() == {}
+
+
+def test_setup_asks_your_name_and_cli_refuses_keys_before_it(capsys, monkeypatch):
+    from rigsby_client import cli
+    from rigsby_client.server_link import load_settings, set_user_name
+
+    set_user_name("")
+    assert cli.main(["slack", "manifest"]) == 1 and "your name" in capsys.readouterr().out
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n" if "again" in prompt else "  Asha   Rao ")
+    assert cli.main(["setup"]) == 0
+    assert load_settings().user_name == "Asha Rao"
+    assert cli.main(["slack", "manifest"]) == 0 and '"name": "Asha Rao (rigsby)"' in capsys.readouterr().out
+    forget_settings()
+    assert cli.main(["github", "token"]) == 1 and "rigsby setup" in capsys.readouterr().out

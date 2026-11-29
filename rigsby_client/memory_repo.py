@@ -76,7 +76,10 @@ def combine_additions(text: str) -> str | None:
 
 
 def repo_path() -> Path:
-    return config.config_dir() / "memory"
+    """The signed-in profile's memory on this laptop (profile_store.py)."""
+    from rigsby_client import profile_store
+
+    return profile_store.data_dir("memory")
 
 
 class MemoryRepo:

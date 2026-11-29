@@ -83,12 +83,19 @@ def cmd_setup(args: argparse.Namespace) -> int:
     from rigsby_client import daemon
     from rigsby_client.server_link import display_url, enroll, server_url
 
+    from rigsby_client.server_link import clean_user_name, set_user_name
+
     url = server_url()
     existing = load_settings()
     try:
         if existing is not None and not args.email:
-            print(f"Already set up as {existing.email or '?'} on {display_url(existing.url)}.")
+            print(f"Already set up as {existing.email or '?'} on {display_url(existing.url)}"
+                  + (f", as {existing.user_name}." if existing.user_name else "."))
             if input("Sign in again? [y/N] ").strip().lower() not in ("y", "yes"):
+                if args.your_name or not existing.user_name:
+                    name = _ask_user_name(args.your_name, existing.user_name)
+                    set_user_name(name)
+                    print(f"Your bots are called “{name} (rigsby)”.")
                 return 0
         email = (args.email or input("Email: ")).strip()
 
@@ -103,6 +110,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         link = ServerLink.open(ServerSettings(url, crypto.b64(key), crypto.key_id(key), 0), sync=False)
         status = link.request("status")
         link.close()
+        user_name = _ask_user_name(args.your_name, existing.user_name if existing else "")
     except EnrollError as e:
         print(f"Not signed in: {e.message}")
         return 1
@@ -112,9 +120,21 @@ def cmd_setup(args: argparse.Namespace) -> int:
     except (KeyboardInterrupt, EOFError):
         print()
         return 130
-    save_settings(url, key, email.lower())
+    from rigsby_client import profile_store
+
+    returning = profile_store.saved(email.lower())
+    if existing is not None and existing.key_id != crypto.key_id(key):
+        _server_forgets(existing)   # the old key is replaced: the server needn't keep it
+    save_settings(url, key, email.lower(), user_name)
     print(f"Signed in to {display_url(url)} as {email.lower()} (this laptop's fingerprint {crypto.key_id(key)}).")
+    print(f"Your bots are called “{clean_user_name(user_name)} (rigsby)”.")
     print(f"Phone: {_phone_line(status)}")
+    if returning:
+        print(f"Welcome back: using the memory, rooms and jobs this laptop kept for {email.lower()}.")
+    elif existing is not None and existing.email and existing.email != email.lower():
+        print(f"Starting fresh for {email.lower()}; {existing.email}'s memory, rooms and jobs stay here as a backup.")
+    if returning:
+        _sync_memory(report=True)   # catch up with the profile's other devices now
     state = daemon.running()
     if state is not None:
         daemon.stop()
@@ -125,16 +145,66 @@ def cmd_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ask_user_name(given: str | None, current: str = "") -> str:
+    """Your name, for your Rigsby's bots ("<name> (rigsby)" in Slack and other messaging apps)."""
+    from rigsby_client.server_link import clean_user_name
+
+    name = clean_user_name(given or "")
+    while not name:
+        hint = f" [{current}]" if current else ""
+        name = clean_user_name(input(f"Your name, for your Rigsby's bots (e.g. in Slack){hint}: ") or current)
+    return name
+
+
+def _signed_in():
+    """Slack, GitHub and Atlas keys only after this laptop has signed in to the Rigsby server."""
+    settings = load_settings()
+    if settings is None:
+        print("Sign in to your Rigsby server first: rigsby setup")
+        return None
+    if not settings.user_name:
+        print("Rigsby doesn't know your name yet, and your bots are named after you: rigsby setup")
+        return None
+    return settings
+
+
+def _server_forgets(settings) -> bool:
+    """Ask the server to forget this laptop's key (`device.signout`); False if it couldn't be told."""
+    try:
+        link = ServerLink(settings)
+        link.sync_on_connect = False
+        link.connect()
+        try:
+            link.request("device.signout", {}, timeout=15)
+        finally:
+            link.close()
+        return True
+    except Exception as e:  # noqa: BLE001 - offline, or an older server: sign out here anyway
+        print(f"Couldn't tell the server ({e}); it lists this laptop until `rigsby-server unpair "
+              f"{settings.key_id}`, but the key is deleted here, so it can't connect with it.")
+        return False
+
+
 def cmd_signout(args: argparse.Namespace) -> int:
-    from rigsby_client import daemon
+    """Signs this laptop out: the server forgets it, its key and your Slack/GitHub/Atlas keys are
+    deleted. Your memory, rooms and jobs stay here as a backup for your profile only (profile_store.py)."""
+    from rigsby_client import connector_keys, daemon
 
     if daemon.stop():
         print("Stopped Rigsby.")
-    from rigsby_client import connector_keys
-
-    print("Signed this laptop out (its key is deleted)." if forget_settings() else "This laptop is not signed in.")
+    settings = load_settings()
+    if settings is None:
+        print("This laptop is not signed in.")
+        return 0
+    if _server_forgets(settings):
+        print("The server forgot this laptop.")
+    forget_settings()
+    print("Signed this laptop out (its key is deleted).")
     if connector_keys.forget():
         print("Deleted the Slack, GitHub and Atlas keys kept on this laptop.")
+    if settings.email:
+        print(f"Your memory, rooms and jobs stay on this laptop for {settings.email} only. Anyone else who "
+              f"signs in here starts fresh; signing in as {settings.email} again picks them up.")
     return 0
 
 
@@ -312,6 +382,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print("Account: not set up (rigsby setup)")
     else:
         print(f"Account: {settings.email or '?'} on {display_url(settings.url)} (this laptop's fingerprint {settings.key_id})")
+        print(f"You:     {settings.user_name + ' (your bots: ' + settings.user_name + ' (rigsby))' if settings.user_name else 'no name yet (rigsby setup)'}")
     try:
         repo = _memory_repo()
         n = len(repo.notes())
@@ -531,7 +602,7 @@ def _sync_memory(report: bool = False) -> None:
 
 SLACK_STEPS = """\
 1. api.slack.com/apps > Create New App > From a manifest > your workspace, and paste the manifest
-   (rigsby slack manifest). It turns on Socket Mode and the agent pane.
+   (rigsby slack manifest). It names the app after you and turns on Socket Mode and the agent pane.
 2. Basic Information > App-Level Tokens > Generate, with the connections:write scope: the app token (xapp-).
 3. Install App > Install to Workspace: the bot token (xoxb-) and the user token (xoxp-).
 Nothing else is needed (no client secret, signing secret or verification token: with Socket Mode,
@@ -541,9 +612,13 @@ Slack's events come to this laptop over its own connection). Press Enter to keep
 def cmd_slack(args: argparse.Namespace) -> int:
     from rigsby_client import connector_keys as keys
 
+    if args.action in ("setup", "manifest", "signoff"):
+        settings = _signed_in()
+        if settings is None:
+            return 1
     try:
         if args.action == "manifest":
-            print(json.dumps(keys.SLACK_MANIFEST, indent=2))
+            print(json.dumps(keys.slack_manifest(settings.user_name), indent=2))
             return 0
         if args.action == "setup":
             print(SLACK_STEPS)
@@ -565,6 +640,8 @@ def cmd_slack(args: argparse.Namespace) -> int:
 def cmd_github(args: argparse.Namespace) -> int:
     from rigsby_client import connector_keys as keys
 
+    if args.action in ("token", "repo") and _signed_in() is None:
+        return 1
     try:
         if args.action == "token":
             print("A fine-grained token (github.com/settings/personal-access-tokens) with Actions: read and write "
@@ -584,6 +661,8 @@ def cmd_github(args: argparse.Namespace) -> int:
 def cmd_atlas(args: argparse.Namespace) -> int:
     from rigsby_client import connector_keys as keys
 
+    if args.action == "setup" and _signed_in() is None:
+        return 1
     try:
         if args.action == "setup":
             keys.check_atlas_url(args.url)
@@ -682,6 +761,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("setup", help="sign this laptop in to your Rigsby server (an emailed code), once")
     p.add_argument("--email", help="your email on the server's profile (prompted if omitted)")
     p.add_argument("--name", help="a name for this laptop (default: its host name)")
+    p.add_argument("--your-name", help="your name, for your bots: “<name> (rigsby)” (asked for if omitted)")
     p.set_defaults(func=cmd_setup)
     sub.add_parser("signout", help="stop Rigsby and delete this laptop's key").set_defaults(func=cmd_signout)
 
