@@ -830,7 +830,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-steps", type=int, default=25)
     p.add_argument("--reset-position", action="store_true", help="put the panel back at the right edge")
     p.add_argument("--no-watch", action="store_true",
-                   help="don't watch the browser for pages Rigsby can help with")
+                   help="don't watch the browser for the sites in memory.md's browser rules")
     p.add_argument("--portal-port", type=int, default=8766, help="port for the portal at http://localhost:<port>")
     p.add_argument("--no-portal", action="store_true", help="don't serve the portal")
     p.set_defaults(func=cmd_start)

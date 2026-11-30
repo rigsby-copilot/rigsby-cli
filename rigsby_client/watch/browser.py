@@ -42,8 +42,9 @@ class BrowserWatcher:
     """Polls the front browser tab and calls `on_url(url)` from a background thread."""
 
     def __init__(self, on_url: Callable[[str | None], None], interval: float = 2.0,
-                 log: Callable[[str], None] = print):
+                 wanted: Callable[[], bool] = lambda: True, log: Callable[[str], None] = print):
         self.on_url = on_url
+        self.wanted = wanted  # False: don't read the browser now
         self.interval = interval
         self.log = log
         self._stop = threading.Event()
@@ -56,11 +57,18 @@ class BrowserWatcher:
         self._stop.set()
 
     def _loop(self) -> None:
+        last_error = ""
         while not self._stop.wait(self.interval):
             try:
-                self.on_url(self.current_url())
+                self.poll()
             except Exception as e:  # noqa: BLE001 - never let the watcher die
-                self.log(f"Browser watch error: {e}")
+                if str(e) != last_error:  # once, not every poll
+                    self.log(f"Browser watch error: {e}")
+                last_error = str(e)
+
+    def poll(self) -> None:
+        if self.wanted():
+            self.on_url(self.current_url())
 
     def current_url(self) -> str | None:
         bundle, pid = frontmost_app()

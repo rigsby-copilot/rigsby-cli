@@ -18,7 +18,9 @@ from AppKit import NSApplication
 from PyObjCTools import AppHelper
 
 from rigsby_client.server_link import ServerLink, load_settings, remote_run
+from rigsby_core import config
 from rigsby_core.models.task import TaskStatus, recap
+from rigsby_client import memory_repo
 from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
 from rigsby_client.voice.hotkey import (USED_WITH_ANOTHER_KEY, FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
@@ -27,7 +29,7 @@ from rigsby_client.voice.overlay import Overlay, copy_to_clipboard, play
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.selection import selected_text as read_selection
 from rigsby_client.watch.browser import BrowserWatcher
-from rigsby_client.watch.triggers import (DEFAULT_TRIGGERS, Match, TriggerMatcher, extract_code, load_triggers, triggers_path)
+from rigsby_client.watch.rules import Match, MemoryRules, RuleMatcher, extract_code
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
 from rigsby_client.voice.ui import Button, ElsewhereUI, OverlayUI
@@ -354,18 +356,20 @@ class Listener:
             return
         self._start_run(text, selected_text=selection, source="voice")
 
-    # Browser triggers -------------------------------------------------------------
+    # Browser rules (memory.md) -----------------------------------------------------
 
     def _start_browser_watch(self) -> None:
-        try:
-            triggers = load_triggers()
-        except (OSError, ValueError, TypeError) as e:
-            print(f"Ignoring {triggers_path()}: {e}")
-            triggers = list(DEFAULT_TRIGGERS)
-        self._matcher = TriggerMatcher(triggers)
-        self._browser_watcher = BrowserWatcher(on_url=self._on_browser_url)
+        self._rules = MemoryRules(lambda: memory_repo.repo_path() / memory_repo.FILE)
+        self._matcher = RuleMatcher()
+        self._browser_watcher = BrowserWatcher(on_url=self._on_browser_url, wanted=self._rules_wanted)
         self._browser_watcher.start()
-        print(f"Watching the browser for: {', '.join(t.title for t in triggers)} (--no-watch to turn off)")
+        if (config.config_dir() / "triggers.json").exists():
+            print("triggers.json is no longer used: write its sites as browser rules in memory.md (rigsby memory edit)")
+
+    def _rules_wanted(self) -> bool:
+        """Watcher thread, before each read: picks up edits to memory.md. Without rules the browser isn't read."""
+        self._matcher.rules = self._rules.current()
+        return bool(self._matcher.rules)
 
     def _on_browser_url(self, url: str | None) -> None:
         """Watcher thread. Matching is local; nothing is sent anywhere."""
@@ -377,12 +381,12 @@ class Listener:
 
     def _offer(self, match: Match) -> None:
         if self.busy or self.recorder.recording:
-            print(f"\n{match.trigger.title} detected ({match.host}), but rigsby is busy; will offer on the next visit")
+            print(f"\n{match.host} is open, but rigsby is busy; will offer on the next visit")
             return  # never interrupt
-        print(f"\n{match.trigger.title} detected ({match.host})")
+        print(f"\n{match.host} is open: {match.rule.question}")
         self.overlay.show(
-            match.trigger.title,
-            f"{match.trigger.question}\n{match.host}",
+            match.rule.question,
+            f"{match.host}\nFrom your notes (memory.md)",
             tone="warn",
             buttons=[Button("Not now", self.overlay.hide), Button("Yes", lambda: self._accept(match), primary=True)],
             hide_after=45,

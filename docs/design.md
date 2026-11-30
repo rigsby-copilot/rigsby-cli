@@ -90,7 +90,7 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 - `_on_signal()`: the first Ctrl-C cancels the run, stops recording, hides the overlay and exits with 130. A second Ctrl-C forces an exit.
 - `_load_model()` falls back from Apple speech to Whisper unless `--stt apple` was given.
 - Push-to-talk: `_on_hold_start` (mic on, "Tink" sound, level meter in `_tick_level`), `_on_hold_end` (transcribe in a thread, then `clean_command`), `_on_hold_cancel`, and `_handle_text` (sends an answer to a pending `ask`, or starts a run).
-- Browser triggers: `_start_browser_watch` loads the triggers and starts `BrowserWatcher`. `_on_browser_url` passes URLs to `TriggerMatcher`. `_offer` shows "Not now / Yes" on the overlay without interrupting a busy run, and `_accept` starts the trigger's objective.
+- Browser rules: `_start_browser_watch` starts `BrowserWatcher` with the rules in memory.md (`MemoryRules`). `_on_browser_url` passes URLs to `RuleMatcher`. `_offer` shows "Not now / Yes" on the overlay without interrupting a busy run, and `_accept` starts the rule's objective.
 - `_run()` runs the objective on the server with `remote_run(..., OverlayUI)` on a worker thread; approvals and questions arrive from the server. At the end it shows "Done / Stopped / Couldn't finish" with a **Copy code** button (digits taken with `extract_code`) or a **Copy** button.
 
 ### `hotkey.py`
@@ -142,14 +142,13 @@ A docstring: watches the laptop for moments where Rigsby can help.
 ### `browser.py`
 - `BROWSERS` maps bundle ids (Chrome variants, Chromium, Brave, Edge, Vivaldi, Arc, Safari and Safari TP) to the AppleScript expression that returns the front tab's URL.
 - `frontmost_bundle_id()` uses `NSWorkspace`.
-- `BrowserWatcher` polls every 2 s on a daemon thread, only while a supported browser is in front, using `osascript`. On error `-1743` (Automation permission denied) it remembers the browser and prints how to allow access.
+- `BrowserWatcher` polls every 2 s on a daemon thread, only while there are rules (`wanted`) and a supported browser is in front, using `osascript`. On error `-1743` (Automation permission denied) it remembers the browser and prints how to allow access.
 
-### `triggers.py`
-Pure logic.
-- `Trigger(name, hosts globs, title, question, objective, account_suffixes)` with `matches()`, `account()` (an account alias from a host like `<alias>.signin.aws.amazon.com`) and `objective_for()`.
-- `DEFAULT_TRIGGERS`: **aws**. When an AWS sign-in page is open, it offers to read the code from Microsoft Authenticator.
-- `load_triggers()` merges the built-in triggers with `config_dir()/triggers.json`; a trigger with the same name replaces the built-in one.
-- `TriggerMatcher.observe(url)` makes at most one offer per page visit, with a 10-minute cooldown per (trigger, host).
+### `rules.py`
+Pure logic; no model and no macOS calls.
+- `parse_rule(note)`: a note "if/when/whenever … sites … prompt/ask/offer (me) to ACTION" becomes `Rule(sites, action)`; any other note is None. `Site` matches a host and its subdomains (`*.host`: only subdomains), an optional port, and a path at segment boundaries.
+- `MemoryRules.current()` rereads memory.md when the file or the profile changes. There are no built-in rules.
+- `RuleMatcher.observe(url)` makes one offer per visit; `Match.objective` carries the host but never the path or query.
 - `extract_code()` returns the last 6-digit (optionally `123 456` / `123-456`) or 8-digit code in a summary.
 
 ---
@@ -160,7 +159,7 @@ Pure logic.
 | File | Covers |
 |---|---|
 | `conftest.py` | `isolated_home` fixture (points `RIGSBY_HOME` at a temporary directory). |
-| `test_triggers.py` | AWS URL matching, one offer per visit plus cooldown, account hint, `extract_code`, custom triggers file. |
+| `test_rules.py` | Rule wordings, site matching and lookalikes, one offer per visit, rereading memory.md, what the objective carries, `extract_code`. |
 | `test_voice.py` | Fn detector states, overlay approval, spoken answers, wake-word stripping, panel clamping and position, engine selection, WAV writing. |
 | `test_portal.py` | The hub's live state, the portal's HTTP API against a fake server backend (runs, screenshots, memory and its conflict check), commands reaching the listener, other websites and rebound hosts refused. |
 | `test_memory_repo.py` | New device gets the whole history, fast-forwards both ways, notes added on both devices merge with both parents, distant edits merge, a real conflict waits and resolves into a merge, editor saves checked against the base, hand edits committed, `combine_additions`. |

@@ -30,7 +30,7 @@ from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, KeyRo
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command
 from rigsby_client.voice.ui import Button, ElsewhereUI, OverlayUI
-from rigsby_client.watch.triggers import extract_code
+from rigsby_client.watch.rules import extract_code
 from rigsby_core.models.task import TaskStatus, recap
 
 LEVEL_BARS = "▁▂▃▄▅▆▇█"
