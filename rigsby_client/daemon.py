@@ -115,7 +115,7 @@ def spawn(args: list[str]) -> tuple[int | None, str]:
         log.flush()
         proc = subprocess.Popen([sys.executable, "-m", "rigsby_client", "start", "--foreground", *args],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                env={**os.environ, "PYTHONUNBUFFERED": "1"}, **_detached())
+                                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8:replace"}, **_detached())
     deadline = time.monotonic() + START_WAIT_S
     while time.monotonic() < deadline:
         if proc.poll() is not None:
@@ -146,7 +146,7 @@ def stop() -> bool:
 
 def tail_log(lines: int = 15) -> str:
     try:
-        return "\n".join(log_path().read_text(errors="replace").splitlines()[-lines:])
+        return "\n".join(log_path().read_text(encoding="utf-8", errors="replace").splitlines()[-lines:])
     except OSError:
         return ""
 

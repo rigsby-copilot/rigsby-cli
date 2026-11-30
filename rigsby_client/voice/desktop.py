@@ -29,7 +29,7 @@ from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, KeyRo
                                       wayland_warning)
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command
-from rigsby_client.voice.ui import Button, ElsewhereUI, OverlayUI
+from rigsby_client.voice.ui import SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message
 from rigsby_client.watch.rules import extract_code
 from rigsby_core.models.task import TaskStatus, recap
 
@@ -277,6 +277,7 @@ class DesktopListener:
         if (warning := wayland_warning()) is not None:
             print("! " + warning)
         self.link.on_clipboard = lambda sender, text: self.loop.call_after(self._clipboard_arrived, sender, text)
+        self.link.on_phone_message = lambda app: self.loop.call_after(self._message_arrived, app)
         print(f"Rigsby is listening. Hold {KEY} and speak; release to run. {CLIP_SHORTCUT_LABEL} shares the clipboard.")
         if self.heartbeat is not None:
             self.heartbeat.update(message=f"Listening (hold {KEY})")
@@ -452,12 +453,25 @@ class DesktopListener:
         if not self.busy:
             self.overlay.show(f"Clipboard from {sender}", preview(text), tone="info", hide_after=2.5)
 
+    # Messages on the phone --------------------------------------------------------------------
+
+    def _message_arrived(self, app: str) -> None:
+        if self.busy or self.recorder.recording:
+            return  # never interrupt
+        print(f"\nNew {app} message on the phone")
+        offer_message(self.overlay, app, lambda: self._show_message(app))
+
+    def _show_message(self, app: str) -> None:
+        if not self.busy:
+            self._start_run(f"Show my new {app} message", spoken=False, source=SHOW_MESSAGE)
+
     # Runs -----------------------------------------------------------------------------------
 
     def _start_run(self, objective: str, spoken: bool = True, source: str = "voice") -> None:
         self.busy = True
         cancel = threading.Event()
-        self.ui = OverlayUI(self.overlay, cancel, hub=self.hub)
+        ui_class = UnlockOfferUI if source == SHOW_MESSAGE else OverlayUI
+        self.ui = ui_class(self.overlay, cancel, hub=self.hub)
         self.hub.run_started(objective, source, None)
         print(f"\nObjective: {objective}")
         self.overlay.show(f"“{objective}”", "Starting…", tone="busy", buttons=[self.ui.stop_button()])
