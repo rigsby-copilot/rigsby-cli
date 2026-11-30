@@ -5,6 +5,7 @@ import { clockTime, duration } from "./hooks";
 const SOURCE_LABEL: Record<string, string> = {
   voice: "Said",
   portal: "Typed here",
+  typed: "Typed",
   trigger: "From a browser prompt",
   cli: "From the terminal",
 };

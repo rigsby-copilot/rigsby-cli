@@ -87,33 +87,56 @@ another one when it connects. The portal shows them. Press Ctrl‑C to stop a ru
 server stops after the current action). If the phone isn't connected, phone commands fail at once.
 
 
-## Voice: hold fn and speak (macOS; Right Ctrl on Windows and Linux)
+## The Control key: hold it to speak, tap it to type
 
 ```
 rigsby start                             # --locale en-IN, --stt whisper, --reset-position, --no-voice
 ```
 
-While Rigsby runs, hold **fn** (🌐), speak ("get my GitHub code for Rahul-Baradol"), release.
-Changed your mind? Press **esc** while still holding fn: the recording is dropped and nothing runs
-(the Esc doesn't reach the app in front).
+While Rigsby runs, on every system:
+
+- **Hold Control**, speak ("get my GitHub code for Rahul-Baradol"), release: it runs. Either Control key works.
+- **Tap Control** (press and let go): a text box opens, to type it instead.
+
+Control is also part of many shortcuts, so a press counts only if it is alone: any other key, click or scroll
+while it is down (Ctrl+C, ⌃-click, Ctrl+scroll) means it wasn't for Rigsby. Listening starts after 0.4 seconds. If
+you hold Control that long before pressing the other key, the panel shows briefly and goes away, and what the
+microphone heard is dropped.
+
+Changed your mind while speaking? Press **esc** while still holding Control: the recording is dropped and nothing runs
+(on macOS the Esc doesn't reach the app in front).
 A small panel on the right edge of the screen shows *Listening*, then each step with a **Stop**
 button. Approvals appear as **Approve / Deny** buttons (a click, never a spoken "yes"); if Rigsby
-asks a question, hold fn again and say the answer. Results (e.g. a 2FA code) stay on the panel with
+asks a question, hold Control again and say the answer, or tap it and type. Results (e.g. a 2FA code) stay on the panel with
 a **Copy** button. Drag the panel anywhere; it remembers the spot (`rigsby start --reset-position`
 puts it back at the right edge).
 
 Speech is transcribed on the Mac; audio never leaves it.
 
-**Selected text.** Select text in any Mac app, then hold fn and say what to do with it: "send this to
-Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release fn and types it on
+**Typing.** In the text box **enter** runs it, **shift-enter** adds a line, and **esc** closes it (tapping Control
+again closes it too, keeping what you typed). If another panel needs the spot (an approval, say), it takes over
+without the keyboard, so Enter can never approve anything, and your text is there the next time. Selected text
+works as it does with voice (macOS).
+
+**Other things that use Control alone.** macOS dictation ("Press Control twice", System Settings → Keyboard →
+Dictation), Windows' "Show location of pointer when I press the CTRL key", and double-Ctrl in some editors also
+react to it; turn those off or give them another key if they get in the way.
+
+**Selected text.** Select text in any Mac app, then hold Control and say what to do with it: "send this to
+Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release Control and types it on
 the phone exactly as selected (the panel shows "With selected text: …"). The agent uses it only when
 your command refers to it. Rigsby reads the selection with the Accessibility permission it already has; in apps
 that don't expose it, it presses ⌘C and then restores your clipboard. Password fields are never read.
 Note that the selection is sent to Claude along with your command.
 
-**Windows and Linux.** Fn never reaches the system there (the keyboard handles it), so you hold
-**Right Ctrl** instead: hold it, speak, release; **esc** while holding cancels (it also reaches the app in
-front). The same panel appears at the top right, with the same buttons. Speech is transcribed on this
+**Sites you name.** With a site open in your browser, say or type "remember this site as grafana": Rigsby adds
+`Site: grafana is https://…` to memory.md (saying it again with another site updates it). After that "open
+grafana", "go to grafana", "where is grafana?" or just "grafana" opens it in your browser, on any of your
+laptops, without a run. "remember https://… as grafana" works too, also with `rigsby run`. Parts of a link that look like
+credentials (tokens, passwords) are left out, since memory.md goes to your other devices and to Claude on runs.
+Reading the open tab is macOS only (Chrome, Safari, Edge, Brave, Arc, Vivaldi).
+
+**Windows and Linux.** **esc** while speaking also reaches the app in front. The same panel appears at the top right, with the same buttons. Speech is transcribed on this
 computer with Whisper. Install with `python3 install.py client` (answer yes to push-to-talk) or
 `pip install "rigsby[voice,whisper]"`; on Linux also install `python3-tk` for the panel and PortAudio
 (`libportaudio2`) for the microphone. Keys are seen everywhere on Windows and under X11; under Wayland only
@@ -265,6 +288,16 @@ job**; the laptop running it stops it, and every device shows it as cancelled. T
 phone, give Rigsby a command (spoken or typed); name the laptop in it to choose where it runs, e.g.
 "run the tests on rigsby on office mac at 2 am".
 
+**Sessions you start yourself.** The list also has the Claude Code sessions you start directly on a laptop, in
+VS Code, the terminal, the desktop app or with `claude -p`: one entry per session, *running* while Claude works
+and *done* once it has answered. Rigsby reads the files Claude Code keeps in `~/.claude/projects` (the latest 100
+sessions, so it also shows what ran while Rigsby was off), and needs no set-up in Claude Code. Your other devices
+get a session's title (or, until it has one, the start of its first prompt), folder, status and times, through
+the server; the prompts and Claude's answers show only in the portal of the laptop it ran on. Rigsby doesn't
+stop these sessions, doesn't announce their end on the phone, and leaves them out of runs for other people's room
+requests (this needs an up-to-date server). Filter the Jobs tab by *Rigsby* or *Direct*. To turn it off:
+`RIGSBY_CLAUDE_SESSIONS=0 rigsby start`.
+
 The public activity log says only that a job was handed out or ended, never its prompt.
 
 
@@ -280,7 +313,7 @@ While Rigsby runs (`rigsby start`) it also serves a local web page at **http://l
   needs you (an approval, a question, a result or an error), and the portal always shows everything.
 - **History**: every run (voice, typed, browser prompts and `rigsby run`), searchable, with each step's
   reasoning and the phone screenshots from `~/.local/share/rigsby/runs/`.
-- **Jobs**: the Claude Code jobs on every laptop of your profile that is online.
+- **Jobs**: the Claude Code jobs on every laptop of your profile that is online, and the sessions you started yourself.
   - It shows which laptops take jobs, and why the others don't.
   - It lists scheduled and running jobs, then finished ones.
   - Each job opens to its folder, who asked, its times, prompt, progress, error or result, and a **Cancel** button.
@@ -455,7 +488,7 @@ Needs `git` on each laptop. The notes are sent to Claude with every run, so don'
   the model (~140 MB for `base.en`) downloads on first use.
 
 Spoken commands can mishear names ("unblink it" for "Blinkit"); Claude is told the command was
-spoken and checks app names with `find_app`. Quick fn taps and fn shortcuts (fn+F1, fn+arrows) are
+spoken and checks app names with `find_app`. Shortcuts that use Control are
 ignored.
 
 ### WhatsApp messages
@@ -497,11 +530,9 @@ The first URL read per browser makes macOS ask to let your terminal app control 
 (Privacy & Security → Automation); allow it.
 
 One-time setup for the terminal app you run it from:
-- **Accessibility** (System Settings → Privacy & Security → Accessibility): needed to see the fn key.
+- **Accessibility** (System Settings → Privacy & Security → Accessibility): needed to see the Control key.
   Restart Rigsby (`rigsby stop`, `rigsby start`) after granting it.
-- **Microphone**: macOS asks the first time you hold fn.
-- Keyboard settings → **Press 🌐 key to: Do Nothing**, so fn doesn't also open the emoji picker or
-  dictation.
+- **Microphone**: macOS asks the first time you hold Control.
 
 
 ## Safety

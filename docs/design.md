@@ -54,7 +54,7 @@ client/
 ## `rigsby_client/server_link.py`
 - `server_url()`: the server, fixed at build time (`hatch_build.py` writes `RIGSBY_SERVER_URL`, from the environment or the repository's `.env`, into `_build.py`; default `https://server.rigsby.rahulbaradol.in`); `RIGSBY_SERVER_URL` at run time overrides it.
 - `ServerSettings` in `config_dir()/server.json` (mode `0600`): URL and the laptop's key. `normalize_url` turns `https://host` into `wss://host`, a bare `host:port` into `ws://`.
-- `ServerLink.open(sync=…)` connects and authenticates (short commands pass `sync=False`: the background process syncs memory). A laptop may hold several connections at once; `keep_connected()` reconnects with backoff (1–30 s) for the voice listener and portal. `fallback_ui` answers approvals and questions for runs this laptop didn't start (e.g. a phone voice command when the phone is offline). The voice listener sets it to an `OverlayUI` on its panel, answered with the buttons, by holding fn, or in the portal. Without it, such questions are refused.
+- `ServerLink.open(sync=…)` connects and authenticates (short commands pass `sync=False`: the background process syncs memory). A laptop may hold several connections at once; `keep_connected()` reconnects with backoff (1–30 s) for the voice listener and portal. `fallback_ui` answers approvals and questions for runs this laptop didn't start (e.g. a phone voice command when the phone is offline). The voice listener sets it to an `OverlayUI` on its panel, answered with the buttons, by holding or tapping Control, or in the portal. Without it, such questions are refused.
 - `remote_run(link, objective, ui, cancel=…, spoken=…, selected_text=…, source=…, previous=…)` starts the run, routes its events and questions to `ui`, sends `run.cancel` when `cancel` is set, polls `run.status` to catch an end missed while disconnected, and returns the `Task`.
 - `RemotePhoneConnection` sends `phone.call` and turns the server's errors back into `CommandError` / `OperatorUnreachable` / `OperatorAuthError`.
 
@@ -77,6 +77,16 @@ for `rigsby start` (both the voice listener and the headless process). Short com
 The portal shows every laptop's jobs. `GET /api/jobs` and `POST /api/jobs/<id>/cancel` go through the server, which gathers them live. The live state's `jobs_version` is bumped when a job changes here or on another laptop (`attach(link, on_any_change=hub.jobs_changed)`), so the Jobs tab (`web/src/JobsView.tsx`) reloads; it also polls every 15 s. `jobs_cli.py` holds `rigsby job` / `rigsby jobs`: `parse_when` reads `18:30`, `9:15 pm`, `in 2h`,
 `45m` and `2026-11-29 09:00`, and a relative `--dir` is made absolute on this laptop.
 
+### Sessions started directly (`claude_sessions.py`)
+
+`ClaudeSessions` polls `<claude dir>/projects/*/*.jsonl` every 3 s (newest 100, new bytes only) and folds each
+transcript into one entry with `origin: "direct"`. A transcript that stops mid-answer is checked against
+`<claude dir>/sessions/*.json` (live process, idle or busy). Jobs run with `--session-id` from `new_session_id()`
+(prefix `52494753-`) so they aren't listed twice; older jobs are matched by the session id in their logs.
+`jobs.list` carries `shared()` (title, folder, status, times); `RemoteBackend.jobs` puts this laptop's full
+entries back in. They send no `job.changed` (no phone toast or activity line per answer): other devices see
+them when they list. `job.cancel` on one is refused (`direct_session`).
+
 ## Memory (`memory_repo.py`, `memory_sync.py`)
 
 `MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which the background process (`rigsby start`) opens in the browser when a sync needs the user. `last_changed()` and `last_synced()` (marked on every `sync.state`/`sync.apply`) feed `rigsby status`.
@@ -84,11 +94,11 @@ The portal shows every laptop's jobs. `GET /api/jobs` and `POST /api/jobs/<id>/c
 ## `rigsby_client/voice/` (macOS push-to-talk, run by `rigsby start`)
 
 ### `__init__.py`
-A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
+A docstring only: hold Control, speak, release. Install with `uv sync --extra voice`.
 
 ### `listener.py`
 `Listener` is the background app.
-- `run()` loads `server.json` (or explains `rigsby setup`), opens a self-healing `ServerLink`, sets up NSApplication as an accessory (no Dock icon), creates the `Overlay`, checks Accessibility trust, loads the speech model in a background thread, installs the Fn monitor, starts the browser watcher and runs the Cocoa event loop. A 0.25 s tick keeps Ctrl-C responsive.
+- `run()` loads `server.json` (or explains `rigsby setup`), opens a self-healing `ServerLink`, sets up NSApplication as an accessory (no Dock icon), creates the `Overlay`, checks Accessibility trust, loads the speech model in a background thread, installs the key tap and monitors, starts the browser watcher and runs the Cocoa event loop. A 0.25 s tick keeps Ctrl-C responsive.
 - `_on_signal()`: the first Ctrl-C cancels the run, stops recording, hides the overlay and exits with 130. A second Ctrl-C forces an exit.
 - `_load_model()` falls back from Apple speech to Whisper unless `--stt apple` was given.
 - Push-to-talk: `_on_hold_start` (mic on, "Tink" sound, level meter in `_tick_level`), `_on_hold_end` (transcribe in a thread, then `clean_command`), `_on_hold_cancel`, and `_handle_text` (sends an answer to a pending `ask`, or starts a run).
@@ -97,9 +107,13 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 - `_run()` runs the objective on the server with `remote_run(..., OverlayUI)` on a worker thread; approvals and questions arrive from the server. At the end it shows "Done / Stopped / Couldn't finish" with a **Copy code** button (digits taken with `extract_code`) or a **Copy** button.
 
 ### `hotkey.py`
-- `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. `escape()` cancels while Fn is held ("Cancelled") and returns True so the key can be dropped. Any other key or modifier cancels silently (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
-- `install_fn_monitor()` sets up an `NSEvent` global monitor for flags-changed and key-down events.
-- `install_escape_tap()` adds a `CGEventTap` on the main run loop that gives Esc to `escape()` and drops it (and its key-up) while Fn is held, so it doesn't close a dialog in the front app; it re-enables itself if macOS turns it off. If macOS refuses the tap, Esc still cancels through the monitor but also reaches the front app.
+- `HoldDetector` (all systems) is pure logic and unit-tested. Held for 0.4 s: listening; let go: transcribe (under 0.4 s of speech cancels). Let go within 0.3 s: `on_tap`. `other_input()` (any key, modifier, click or scroll) makes the press a shortcut: no tap, and listening is cancelled silently. `activity()` is compared between press and tap/hold, for input no event reported. `escape()` cancels only while listening and then returns True, so the key can be dropped. Stale timers are ignored by a press id.
+- `ControlKeys` turns macOS key events into the detector's calls (either control key; ⌘/⇧/⌥/fn first, or the second control key, is a shortcut).
+- `install_key_tap()` is a `CGEventTap` on the main run loop that feeds it every key in order, system shortcuts (⌃←) included, and drops an Esc that cancelled. It re-enables itself if macOS turns it off.
+- `install_monitors()` watches clicks and scrolls with `NSEvent` monitors (not scroll momentum), and the keyboard too if macOS refused the tap.
+- `input_count()` is the system's own count of key and button presses (`CGEventSourceCounterForEventType`): `activity` on macOS.
+- `prompting.py` (`Prompting`): what hold and tap do in each state, shared by both listeners. A press that turns out to be a shortcut leaves no trace: it never covers an approval, puts a question back, and doesn't close the text box.
+- `keys.py` (Windows, Linux): `KeyRouter` feeds the same detector from pynput. `MouseWatch` listens for a click or scroll only while Ctrl is down.
 - `accessibility_trusted()` wraps `AXIsProcessTrustedWithOptions`.
 
 ### `recorder.py`
@@ -125,6 +139,7 @@ A Swift CLI (`rigsby-stt`) that uses `SpeechTranscriber`, `SpeechAnalyzer` and `
 A floating AppKit `NSPanel` (HUD material, non-activating, on all Spaces). Its public methods are thread-safe through `AppHelper.callAfter`.
 - `show(title, body, tone, buttons, hide_after)`, `set_title`, `hide`, `reset_position`.
 - Tone colours: listen, busy, warn, ok, error, info.
+- `prompt(...)` shows a text box. The panel can become key only while typing, and leaves the screen to give the keyboard back; any `show` ends typing first (keeping a draft), so Return can't press an approval.
 - The panel can be dragged. Its position is saved to `config_dir()/overlay.json` and kept on screen with `clamp()`. By default it sits at the right edge, vertically centred.
 - Helpers: `play(sound)` and `copy_to_clipboard(text)`.
 
@@ -163,6 +178,6 @@ Pure logic; no model and no macOS calls.
 |---|---|
 | `conftest.py` | `isolated_home` fixture (points `RIGSBY_HOME` at a temporary directory). |
 | `test_rules.py` | Rule wordings, site matching and lookalikes, one offer per visit, rereading memory.md, what the objective carries, `extract_code`. |
-| `test_voice.py` | Fn detector states, overlay approval, spoken answers, wake-word stripping, panel clamping and position, engine selection, WAV writing. |
+| `test_voice.py` | Control key states (hold, tap, shortcuts), overlay approval, spoken answers, wake-word stripping, panel clamping and position, engine selection, WAV writing. |
 | `test_portal.py` | The hub's live state, the portal's HTTP API against a fake server backend (runs, screenshots, memory and its conflict check), commands reaching the listener, other websites and rebound hosts refused. |
 | `test_memory_repo.py` | New device gets the whole history, fast-forwards both ways, notes added on both devices merge with both parents, distant edits merge, a real conflict waits and resolves into a merge, editor saves checked against the base, hand edits committed, `combine_additions`. |

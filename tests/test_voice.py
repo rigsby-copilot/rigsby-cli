@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from rigsby_client.voice.hotkey import FnHoldDetector
+from rigsby_client.voice.hotkey import HoldDetector
 from rigsby_client.voice.ui import OverlayUI
 
 np = pytest.importorskip("numpy")
@@ -13,6 +13,7 @@ from rigsby_client.voice.transcriber import clean_command  # noqa: E402
 class FakeScheduler:
     def __init__(self):
         self.now = 0.0
+        self.activity = 0
         self.pending = []
 
     def schedule(self, delay, fn):
@@ -29,10 +30,12 @@ class FakeScheduler:
 def detector():
     sched = FakeScheduler()
     events = []
-    d = FnHoldDetector(
+    d = HoldDetector(
         on_start=lambda: events.append("start"),
         on_stop=lambda: events.append("stop"),
         on_cancel=lambda reason: events.append(f"cancel:{reason}"),
+        on_tap=lambda: events.append("tap"),
+        activity=lambda: sched.activity,
         schedule=sched.schedule,
         clock=lambda: sched.now,
     )
@@ -41,66 +44,93 @@ def detector():
 
 def test_hold_speak_release():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.3)
+    d.press(); sched.advance(0.45)
     assert events == ["start"]
-    sched.advance(1.5); d.fn_up()
+    sched.advance(1.5); d.release()
     assert events == ["start", "stop"]
 
 
-def test_quick_tap_never_starts():
+def test_tap_types_and_never_listens():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.1); d.fn_up(); sched.advance(1)
+    d.press(); sched.advance(0.1); d.release(); sched.advance(1)
+    assert events == ["tap"]
+
+
+def test_between_a_tap_and_a_hold_is_neither():
+    d, sched, events = detector()
+    d.press(); sched.advance(0.35); d.release(); sched.advance(1)
     assert events == []
 
 
-def test_fn_shortcut_never_starts_and_cancels_if_started():
+def test_shortcuts_are_not_taps():
     d, sched, events = detector()
-    d.fn_down(); d.other_input(); sched.advance(1); d.fn_up()
+    d.press(); sched.advance(0.1); d.other_input(); d.release()     # Ctrl+C, Ctrl+click, Ctrl+scroll
+    d.press(); sched.advance(0.1); sched.activity += 1; d.release()  # a key only the system saw (Ctrl+left)
+    d.press(); d.escape(); d.release()                               # Ctrl+Esc
+    sched.advance(1)
     assert events == []
-    d.fn_down(); sched.advance(0.3); d.other_input(); d.fn_up()
-    assert events == ["start", "cancel:Fn was used with another key"]
+
+
+def test_a_key_only_the_system_saw_means_no_listening():
+    d, sched, events = detector()
+    d.press(); sched.activity += 1; sched.advance(0.45); sched.advance(2); d.release()
+    assert events == []
+
+
+def test_a_press_whose_release_was_missed_is_not_a_tap():
+    d, sched, events = detector()
+    d.press(); sched.advance(0.1); d.press(); sched.advance(0.1)
+    assert events == []
+
+
+def test_shortcut_never_starts_and_cancels_if_started():
+    d, sched, events = detector()
+    d.press(); d.other_input(); sched.advance(1); d.release()
+    assert events == []
+    d.press(); sched.advance(0.45); d.other_input(); d.release()
+    assert events == ["start", "cancel:control was used with another key"]
 
 
 def test_esc_while_speaking_cancels_and_is_kept_from_other_apps():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.3); sched.advance(2)
+    d.press(); sched.advance(0.45); sched.advance(2)
     assert d.escape() is True          # used here: the tap drops it
-    assert d.escape() is True          # a repeat while still held cancels nothing more
-    d.fn_up(); sched.advance(1)
+    assert d.escape() is False         # a repeat while still held cancels nothing more
+    d.release(); sched.advance(1)
     assert events == ["start", "cancel:Cancelled"]
 
 
-def test_esc_before_recording_starts_means_it_never_starts():
+def test_esc_before_recording_starts_is_ctrl_esc_and_never_starts():
     d, sched, events = detector()
-    d.fn_down(); assert d.escape() is True
-    sched.advance(1); d.fn_up()
+    d.press(); assert d.escape() is False
+    sched.advance(1); d.release()
     assert events == []
 
 
-def test_esc_without_fn_is_left_alone():
+def test_esc_without_control_is_left_alone():
     d, sched, events = detector()
     assert d.escape() is False
-    d.fn_down(); sched.advance(0.3); sched.advance(2); d.fn_up()
+    d.press(); sched.advance(0.45); sched.advance(2); d.release()
     assert d.escape() is False and events == ["start", "stop"]
 
 
 def test_the_next_press_after_esc_works():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.3); d.escape(); d.fn_up()
-    d.fn_down(); sched.advance(0.3); sched.advance(2); d.fn_up()
+    d.press(); sched.advance(0.45); d.escape(); d.release()
+    d.press(); sched.advance(0.45); sched.advance(2); d.release()
     assert events == ["start", "cancel:Cancelled", "start", "stop"]
 
 
 def test_too_short_recording_is_cancelled():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.3); sched.advance(0.1); d.fn_up()
-    assert events == ["start", "cancel:Hold Fn while you speak"]
+    d.press(); sched.advance(0.45); sched.advance(0.1); d.release()
+    assert events == ["start", "cancel:Hold control while you speak"]
 
 
 def test_stale_timer_from_previous_press_is_ignored():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.1); d.fn_up()
-    d.fn_down(); sched.advance(0.16)  # first press's timer fires now, second's not yet
+    d.press(); d.other_input(); sched.advance(0.1); d.release()
+    d.press(); sched.advance(0.31)  # first press's timer fires now, second's not yet
     assert events == []
     sched.advance(0.1)
     assert events == ["start"]
@@ -235,8 +265,8 @@ def test_wav_written_for_apple_helper(tmp_path):
 
 def test_missed_release_does_not_leave_push_to_talk_stuck():
     d, sched, events = detector()
-    d.fn_down(); sched.advance(0.3); sched.advance(1.0)  # recording; the release event never arrives
-    d.fn_down(); sched.advance(0.3)  # next press still works
+    d.press(); sched.advance(0.45); sched.advance(1.0)  # recording; the release event never arrives
+    d.press(); sched.advance(0.45)  # next press still works
     assert events == ["start", "stop", "start"]
 
 
@@ -294,17 +324,17 @@ def test_detach_stops_recording_immediately_and_keeps_audio(monkeypatch):
 
 # Windows / Linux keys (voice/keys.py) ----------------------------------------------------------
 
-from rigsby_client.voice.keys import ALT, C, CTRL, ESC, HOLD, OTHER, SHIFT, KeyRouter  # noqa: E402
+from rigsby_client.voice.keys import ALT, C, CTRL, ESC, OTHER, RIGHT_CTRL, SHIFT, KeyRouter  # noqa: E402
 
 
 class _Detector:
     def __init__(self):
         self.events = []
 
-    def fn_down(self):
+    def press(self):
         self.events.append("down")
 
-    def fn_up(self):
+    def release(self):
         self.events.append("up")
 
     def escape(self):
@@ -320,11 +350,11 @@ def _router():
     return router, detector.events, clips
 
 
-def test_right_ctrl_hold_ignores_key_repeat():
+def test_ctrl_hold_ignores_key_repeat():
     router, events, _ = _router()
     for _ in range(5):
-        router.press(HOLD)  # key repeat while held
-    router.release(HOLD)
+        router.press(CTRL)  # key repeat while held
+    router.release(CTRL)
     assert events == ["down", "up"]
 
 
@@ -332,10 +362,10 @@ def test_other_keys_while_held_spoil_and_esc_cancels():
     router, events, _ = _router()
     router.press(OTHER)
     router.release(OTHER)
-    router.press(HOLD)
+    router.press(CTRL)
     router.press(ESC)
     router.press(OTHER)
-    router.release(HOLD)
+    router.release(CTRL)
     assert events == ["down", "esc", "other", "up"]
 
 
@@ -354,9 +384,9 @@ def test_ctrl_alt_c_sends_the_clipboard_once_per_press():
     assert clips == [1, 1]  # Ctrl+Alt+Shift+C is something else
 
 
-def test_ctrl_alt_c_with_right_ctrl_works_and_cancels_listening():
+def test_ctrl_alt_c_is_not_for_listening():
     router, events, clips = _router()
-    router.press(HOLD)
+    router.press(CTRL)
     router.press(ALT)
     router.press(C)
     assert clips == [1] and events == ["down", "other", "other"]
@@ -373,11 +403,11 @@ def test_c_alone_or_ctrl_c_does_nothing():
 
 def test_hold_key_name_in_cancel_messages():
     events = []
-    d = FnHoldDetector(on_start=lambda: None, on_stop=lambda: None, on_cancel=events.append,
-                       schedule=lambda delay, fn: fn(), clock=lambda: 0.0, key_name="Right Ctrl")
-    d.fn_down()
-    d.fn_up()
-    assert events == ["Hold Right Ctrl while you speak"]
+    d = HoldDetector(on_start=lambda: None, on_stop=lambda: None, on_cancel=events.append, on_tap=lambda: None,
+                     schedule=lambda delay, fn: fn(), clock=lambda: 0.0, key_name="Ctrl")
+    d.press()
+    d.release()
+    assert events == ["Hold Ctrl while you speak"]
 
 
 def test_desktop_loop_runs_calls_and_timers_in_order():
@@ -389,3 +419,96 @@ def test_desktop_loop_runs_calls_and_timers_in_order():
     loop.call_after(lambda: 1 / 0)  # an error doesn't stop the loop
     loop.run()
     assert seen == ["now", "later"]
+
+
+def test_question_says_how_to_type_and_can_be_shown_again():
+    surface = FakeSurface()
+    ui = OverlayUI(surface, threading.Event(), log=lambda m: None)
+    ui.show_question()
+    assert surface.shown == []   # nothing asked
+    thread, result = run_in_thread(lambda: ui.ask("Which Ravi?"))
+    deadline = time.time() + 2
+    while not surface.shown and time.time() < deadline:
+        time.sleep(0.01)
+    ui.show_question()
+    assert len(surface.shown) == 2 and "Which Ravi?" in surface.shown[1]["body"] and "tap it to type" in surface.shown[1]["body"]
+    ui.deliver_answer("Ravi K")
+    thread.join(2)
+    assert result["value"] == "Ravi K"
+
+
+class _Mouse:
+    def __init__(self):
+        self.calls = []
+
+    def start(self):
+        self.calls.append("start")
+
+    def stop(self):
+        self.calls.append("stop")
+
+
+def test_either_ctrl_works_and_the_mouse_is_watched_only_meanwhile():
+    for key in (CTRL, RIGHT_CTRL):
+        d, mouse = _Detector(), _Mouse()
+        router = KeyRouter(d, None, dispatch=lambda fn: fn(), mouse=mouse)
+        router.press(OTHER); router.release(OTHER)
+        assert mouse.calls == []
+        router.press(key); router.release(key)
+        assert d.events == ["down", "up"] and mouse.calls == ["start", "stop"]
+
+
+def test_modifiers_first_both_ctrls_and_altgr_are_shortcuts():
+    for keys in ((SHIFT, CTRL), (CTRL, RIGHT_CTRL), (CTRL, ALT)):   # AltGr sends Ctrl, then Alt
+        router, events, _ = _router()
+        for key in keys:
+            router.press(key)
+        assert events == ["down", "other"]
+
+
+# macOS key events ------------------------------------------------------------------------
+
+def _mac():
+    from rigsby_client.voice.hotkey import ControlKeys
+
+    d, clips = _Detector(), []
+    return ControlKeys(d, on_clip_shortcut=lambda: clips.append(1)), d, clips
+
+
+def test_mac_either_control_key_goes_down_and_up():
+    from rigsby_client.voice.hotkey import CONTROL
+
+    for code, bit in ((59, 0x1), (62, 0x2000)):
+        keys, d, _ = _mac()
+        d.held = True
+        keys.flags_changed(code, CONTROL | bit)
+        keys.flags_changed(code, 0)
+        assert d.events == ["down", "up"]
+
+
+def test_mac_other_modifiers_and_the_second_control_are_shortcuts():
+    from rigsby_client.voice.hotkey import COMMAND, CONTROL
+
+    keys, d, _ = _mac()
+    d.held = True
+    keys.flags_changed(59, CONTROL | 0x1 | COMMAND)     # ⌘ was already down
+    assert d.events == ["down", "other"]
+    keys, d, _ = _mac()
+    d.held = True
+    keys.flags_changed(59, CONTROL | 0x1)
+    keys.flags_changed(62, CONTROL | 0x1 | 0x2000)
+    keys.flags_changed(62, CONTROL | 0x1)               # the right one up: the left is still down
+    assert d.events == ["down", "other"]
+    keys.flags_changed(59, 0)
+    assert d.events[-1] == "up"
+
+
+def test_mac_keys_while_held_and_the_clipboard_shortcut():
+    from rigsby_client.voice.hotkey import CONTROL, OPTION
+
+    keys, d, clips = _mac()
+    assert keys.key_down(8, CONTROL | OPTION) is False and clips == [1]
+    keys.key_down(8, CONTROL | OPTION, repeat=True)
+    assert clips == [1] and d.events == ["other", "other"]
+    keys.key_down(53, 0)
+    assert d.events[-1] == "esc"

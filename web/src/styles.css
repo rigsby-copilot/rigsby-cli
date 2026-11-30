@@ -712,6 +712,15 @@ main {
   gap: 8px;
   margin-top: 12px;
 }
+.job-filter {
+  display: flex;
+  gap: 6px;
+  margin-top: 12px;
+}
+.job-filter button[aria-pressed="true"] {
+  border-color: var(--text);
+  font-weight: 600;
+}
 .tag-ok .tone-dot {
   background: var(--ok);
 }

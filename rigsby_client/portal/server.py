@@ -171,7 +171,20 @@ class RemoteBackend:
 
     def jobs(self) -> dict[str, Any]:
         """Claude Code jobs on every laptop of the profile that is online; the server gathers them live."""
-        return self.link.request("jobs.list", {}, timeout=60)
+        listing = self.link.request("jobs.list", {}, timeout=60)
+        jobs = getattr(self.link, "jobs", None)
+        if jobs is None:
+            return listing
+        # Sessions you started yourself on this laptop: in full here, though the server only gets their outline.
+        mine = {e["id"]: e for e in jobs.sessions.entries()} if jobs.sessions is not None else {}
+        merged = []
+        for job in listing.get("jobs") or []:
+            if job.get("laptop") != self.link.settings.key_id:
+                jobs.remember(job)  # sessions on other laptops aren't announced as they change: keep this copy
+            elif job.get("origin") == "direct" and job.get("id") in mine:
+                job = {**job, **mine[job["id"]]}
+            merged.append(job)
+        return {**listing, "jobs": merged}
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
         return self.link.request("jobs.cancel", {"id": job_id}, timeout=60)

@@ -123,8 +123,8 @@ def install_client() -> None:
                default=False):
             extras.append("whisper")
     elif platform.system() in ("Windows", "Linux"):
-        # Push-to-talk here (hold Right Ctrl) transcribes with Whisper, and Ctrl+Alt+C shares the clipboard.
-        if ask("Install push-to-talk (hold Right Ctrl, transcribed with Whisper on this computer) and the "
+        # Push-to-talk here (hold Ctrl) transcribes with Whisper, and Ctrl+Alt+C shares the clipboard.
+        if ask("Install push-to-talk (hold Ctrl, transcribed with Whisper on this computer) and the "
                "Ctrl+Alt+C clipboard shortcut?", default=True):
             extras += ["voice", "whisper"]
     spec = "." + (f"[{','.join(extras)}]" if extras else "")

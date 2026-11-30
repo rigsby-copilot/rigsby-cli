@@ -16,6 +16,8 @@ Jobs run one at a time, while Rigsby runs here (`rigsby start`), as
 in the job's folder. acceptEdits lets Claude edit files there; anything else that needs approval
 (most shell commands) is denied, because nobody is watching. RIGSBY_JOBS_PERMISSION_MODE changes it.
 
+Claude Code sessions you start yourself on this laptop are listed with the jobs (claude_sessions.py).
+
     server -> laptop   jobs.access                          -> {available, reason, active}
                        job.add {prompt, folder?, run_at? | when?, created_by?}  -> job   (when: "18:30", "in 2h", local time)
                        jobs.list                            -> [job]   (its own, then its copies of others')
@@ -35,6 +37,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from rigsby_client import claude_sessions
 from rigsby_core import config
 from rigsby_core.channel import RemoteError
 from rigsby_core.models.job import (ACTIVE, CANCELLED, DONE, FAILED, FINISHED, INTERRUPTED, MAX_PROGRESS, MAX_PROMPT,
@@ -100,6 +103,7 @@ class LaptopJobs:
         self._running_id: str | None = None
         self._stop = threading.Event()
         self.on_change: Callable[[Job], None] | None = None  # reports to the server
+        self.sessions: claude_sessions.ClaudeSessions | None = None  # sessions you started yourself (attach)
         self._load()
 
     # --- access ---------------------------------------------------------------------------------
@@ -243,10 +247,13 @@ class LaptopJobs:
 
     def h_list(self, p: dict[str, Any]) -> list[dict[str, Any]]:
         """Our jobs (no "laptop": the server fills it in), then our copies of the other laptops' jobs."""
-        return [j.to_json() for j in self.list()] + self.others()
+        direct = self.sessions.shared() if self.sessions is not None else []
+        return [j.to_json() for j in self.list()] + direct + self.others()
 
     def h_cancel(self, p: dict[str, Any]) -> dict[str, Any]:
         job = self.cancel(str(p.get("id") or ""))
+        if job is None and self.sessions is not None and self.sessions.find(str(p.get("id") or "")):
+            raise RemoteError("direct_session", "You started that one in Claude Code yourself: stop it there.")
         if job is None:
             raise RemoteError("not_found", f"No job {p.get('id')!r} on this laptop")
         return job.to_json()
@@ -291,6 +298,8 @@ class LaptopJobs:
 
     def stop(self) -> None:
         self._stop.set()
+        if self.sessions is not None:
+            self.sessions.stop()
         with self._lock:
             running = self._jobs.get(self._running_id or "")
             if running is not None and running.status == RUNNING:
@@ -335,7 +344,8 @@ class LaptopJobs:
         if not binary:
             raise FileNotFoundError("Claude Code is not installed on this laptop")
         mode = os.environ.get("RIGSBY_JOBS_PERMISSION_MODE") or DEFAULT_MODE
-        return [binary, "-p", job.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", mode]
+        return [binary, "-p", job.prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", mode,
+                "--session-id", claude_sessions.new_session_id()]
 
     def _run(self, job: Job) -> None:
         ok, reason = self.access(fresh=True)
@@ -462,6 +472,10 @@ def attach(link, on_any_change: Callable[[], None] | None = None) -> LaptopJobs:
             report(job)
 
     jobs.on_change = on_change
+    if claude_sessions.enabled():
+        jobs.sessions = claude_sessions.ClaudeSessions(ignore=claude_sessions.job_sessions(jobs.directory))
+        jobs.sessions.on_change = on_any_change
+        jobs.sessions.start()
     jobs.start()
     ok, reason = jobs.access()
     print("· Claude Code jobs: " + ("this laptop takes them" if ok else f"not taken here ({reason})"), flush=True)

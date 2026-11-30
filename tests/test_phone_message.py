@@ -9,6 +9,8 @@ from rigsby_client.voice.ui import SHOW_MESSAGE, UNLOCK_ACTION, UnlockOfferUI
 
 
 class Surface:
+    typing = False
+
     def __init__(self):
         self.panels, self.buttons = [], {}
 

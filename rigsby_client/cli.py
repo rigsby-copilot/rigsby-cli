@@ -282,7 +282,7 @@ def _run_foreground(args: argparse.Namespace) -> int:
         except ImportError as e:
             print(f"Voice is off: it needs the voice extras (python3 install.py client). ({e})", flush=True)
     elif not args.no_voice:
-        # Windows and Linux: hold Right Ctrl to talk, Ctrl+Alt+C to share the clipboard (voice/desktop.py).
+        # Windows and Linux: hold Ctrl to talk, Ctrl+Alt+C to share the clipboard (voice/desktop.py).
         try:
             import faster_whisper  # noqa: F401
             import pynput  # noqa: F401
@@ -611,6 +611,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     objective = " ".join(args.objective).strip() or input("What should Rigsby do? ").strip()
     if not objective:
         return 1
+    from rigsby_client import sites
+
+    from rigsby_client.memory_repo import MemoryRepoError
+
+    try:
+        site = None if args.dry_run else sites.handle(objective, _memory_repo, on_saved=_sync_memory)
+    except MemoryRepoError:  # e.g. no git: the agent takes it
+        site = None
+    if site is not None:
+        print(site.message)
+        return 0 if site.ok else 1
     link = _link()
     cancel = threading.Event()
     print(f"Objective: {objective}  (Ctrl-C to stop)")

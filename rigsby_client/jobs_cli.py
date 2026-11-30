@@ -88,6 +88,8 @@ def print_job(job: dict[str, Any]) -> None:
     print(f"  Prompt:  {job.get('prompt')}")
     if job.get("progress") and job.get("status") == RUNNING:
         print(f"  Now:     {job['progress']}")
+    if job.get("origin") == "direct" and job.get("prompts"):
+        print(f"  Prompts: {job['prompts']} (the conversation is in Claude Code on that laptop)")
     if job.get("turns") or job.get("cost_usd"):
         print(f"  Turns:   {job.get('turns', 0)}   cost: ${job.get('cost_usd', 0):.2f}")
     if job.get("error"):

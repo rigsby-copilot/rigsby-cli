@@ -7,6 +7,7 @@ import json
 
 import objc
 from AppKit import (
+    NSApp,
     NSAppearance,
     NSBackingStoreBuffered,
     NSButton,
@@ -88,6 +89,57 @@ def clamp(x: float, top: float, width: float, height: float, area) -> tuple[floa
     return x, y
 
 
+FIELD_MIN_H, FIELD_MAX_H = 26, 150
+_COMMAND, _SHIFT = 1 << 20, 1 << 17
+_DEVICE_INDEPENDENT = 0xFFFF0000
+_CAPS_LOCK = 1 << 16
+_EDIT_KEYS = {"v": "paste:", "c": "copy:", "x": "cut:", "a": "selectAll:", "z": "undo:"}
+
+
+class _Panel(NSPanel):
+    """Takes the keyboard only while the user types a prompt. Otherwise Return would press an approval's
+    default button while the user is typing somewhere else."""
+
+    typing = False
+
+    def canBecomeKeyWindow(self):
+        return bool(self.typing)
+
+    def performKeyEquivalent_(self, event):
+        # Rigsby has no menu bar, and ⌘V and friends are menu shortcuts: do them here.
+        flags = event.modifierFlags() & _DEVICE_INDEPENDENT & ~_CAPS_LOCK
+        key = (event.charactersIgnoringModifiers() or "").lower()
+        if self.typing and flags == _COMMAND and key in _EDIT_KEYS:
+            return bool(NSApp.sendAction_to_from_(_EDIT_KEYS[key], None, self))
+        return objc.super(_Panel, self).performKeyEquivalent_(event)
+
+
+class _FieldDelegate(NSObject):
+    def initWithOverlay_(self, overlay):
+        self = objc.super(_FieldDelegate, self).init()
+        if self is None:
+            return None
+        self.overlay = overlay
+        return self
+
+    def controlTextDidChange_(self, notification):
+        self.overlay._layout()  # the field grows with the text
+
+    def control_textView_doCommandBySelector_(self, control, view, command):
+        name = command.decode() if isinstance(command, bytes) else str(command)
+        if name == "insertNewline:":
+            event = NSApp.currentEvent()
+            if event is not None and event.modifierFlags() & _SHIFT:
+                view.insertNewlineIgnoringFieldEditor_(None)
+            else:
+                self.overlay._submit_typed()
+            return True
+        if name == "cancelOperation:":
+            self.overlay._cancel_typed()
+            return True
+        return False
+
+
 class _MoveObserver(NSObject):
     def initWithCallback_(self, callback):
         self = objc.super(_MoveObserver, self).init()
@@ -133,6 +185,8 @@ class Overlay:
         self._buttons: list = []
         self._anchor = load_anchor()  # top-left corner once the user has dragged the panel
         self._placing = False  # our own frame changes, as opposed to the user dragging
+        self._on_submit = self._on_close = None  # while the user types a prompt
+        self._draft = ""  # what was typed when another panel took over; back the next time
         self.on_user_hide = None  # called (main thread) when the user clicks Hide
         self._build()
 
@@ -148,10 +202,21 @@ class Overlay:
     def hide(self) -> None:
         AppHelper.callAfter(self._hide)
 
+    def prompt(self, title: str, body: str, placeholder: str, on_submit, on_close) -> None:
+        """Shows a text box with the keyboard in it. Enter: `on_submit(text)`; Esc: `on_close()`."""
+        AppHelper.callAfter(self._prompt, title, body, placeholder, on_submit, on_close)
+
+    @property
+    def typing(self) -> bool:
+        return bool(self._panel.typing)
+
+    def keep_draft(self, text: str) -> None:
+        self._draft = text
+
     # Main thread ----------------------------------------------------------------
 
     def _build(self) -> None:
-        panel = NSPanel.alloc().initWithContentRect_styleMask_backing_defer_(
+        panel = _Panel.alloc().initWithContentRect_styleMask_backing_defer_(
             NSMakeRect(0, 0, WIDTH, 100),
             _STYLE_BORDERLESS | _STYLE_NONACTIVATING_PANEL,
             NSBackingStoreBuffered,
@@ -197,12 +262,24 @@ class Overlay:
         self._hide_button.setControlSize_(_SMALL_CONTROL)
         self._hide_button.setFont_(NSFont.systemFontOfSize_(11))
         self._hide_button.setToolTip_("Hide the panel. It comes back when Rigsby needs you; follow along in the portal.")
-        for view in (self._dot, self._title, self._body, self._hide_button):
+        self._field_delegate = _FieldDelegate.alloc().initWithOverlay_(self)
+        self._field = NSTextField.textFieldWithString_("")
+        self._field.setFont_(NSFont.systemFontOfSize_(13))
+        self._field.cell().setWraps_(True)
+        self._field.cell().setScrollable_(False)
+        self._field.cell().setUsesSingleLineMode_(False)
+        self._field.setMaximumNumberOfLines_(0)
+        self._field.setDelegate_(self._field_delegate)
+        self._field.setHidden_(True)
+        self._measure = NSTextField.wrappingLabelWithString_("")  # sizes the field without touching the edit
+        self._measure.setFont_(self._field.font())
+        for view in (self._dot, self._title, self._body, self._hide_button, self._field):
             effect.addSubview_(view)
         self._panel = panel
         self._effect = effect
 
     def _show(self, title, body, tone, buttons, hide_after) -> None:
+        self._end_typing(keep_draft=True)  # e.g. an approval: it must not inherit the keyboard
         self._token += 1
         token = self._token
         r, g, b = TONE_COLORS.get(tone, TONE_COLORS["info"])
@@ -218,7 +295,58 @@ class Overlay:
         if hide_after:
             AppHelper.callLater(hide_after, lambda: self._token == token and self._hide())
 
+    def _prompt(self, title, body, placeholder, on_submit, on_close) -> None:
+        self._token += 1  # no pending hide_after may close it
+        self._on_submit, self._on_close = on_submit, on_close
+        self._panel.typing = True
+        r, g, b = TONE_COLORS["info"]
+        self._dot.setTextColor_(NSColor.colorWithRed_green_blue_alpha_(r, g, b, 1.0))
+        self._title.setStringValue_(title)
+        self._body.setStringValue_(body)
+        self._set_buttons([])
+        self._field.setPlaceholderString_(placeholder)
+        self._field.setStringValue_(self._draft)
+        self._field.setHidden_(False)
+        self._layout()
+        self._panel.setAlphaValue_(1.0)
+        self._panel.makeKeyAndOrderFront_(None)
+        self._panel.makeFirstResponder_(self._field)
+        editor = self._field.currentEditor()
+        if editor is not None:
+            editor.setSelectedRange_((len(editor.string()), 0))  # after the draft, not over it
+
+    def _typed_text(self) -> str:
+        editor = self._field.currentEditor()
+        return str(editor.string() if editor is not None else self._field.stringValue())
+
+    def _end_typing(self, keep_draft: bool) -> None:
+        """Stop typing and give the keyboard back to the app in front."""
+        if not self._panel.typing:
+            return
+        self._draft = self._typed_text() if keep_draft else ""
+        self._panel.typing = False
+        self._on_submit = self._on_close = None
+        self._panel.makeFirstResponder_(None)
+        self._field.setStringValue_("")
+        self._field.setHidden_(True)
+        self._panel.orderOut_(None)  # leaving the screen is what hands the keyboard back
+
+    def _submit_typed(self) -> None:
+        text, submit = self._typed_text().strip(), self._on_submit
+        if not text or submit is None:
+            return
+        self._end_typing(keep_draft=False)
+        submit(text)
+
+    def _cancel_typed(self) -> None:
+        close = self._on_close
+        self._end_typing(keep_draft=False)
+        self._token += 1
+        if close is not None:
+            close()
+
     def _hide(self) -> None:
+        self._end_typing(keep_draft=True)
         self._token += 1
         self._panel.orderOut_(None)
 
@@ -247,7 +375,12 @@ class Overlay:
         self._body.setPreferredMaxLayoutWidth_(inner)
         body_h = self._body.cell().cellSizeForBounds_(NSMakeRect(0, 0, inner, 10_000)).height if body_text else 0
         button_h = 28 if self._buttons else 0
-        height = PAD + title_h + (GAP + body_h if body_h else 0) + (GAP + 4 + button_h if button_h else 0) + PAD
+        field_h = 0
+        if self._panel.typing:
+            self._measure.setStringValue_(self._typed_text() or " ")
+            wanted = self._measure.cell().cellSizeForBounds_(NSMakeRect(0, 0, inner - 8, 10_000)).height + 10
+            field_h = min(max(FIELD_MIN_H, wanted), FIELD_MAX_H)
+        height = PAD + title_h + (GAP + field_h if field_h else 0) + (GAP + body_h if body_h else 0) + (GAP + 4 + button_h if button_h else 0) + PAD
 
         if self._anchor is not None:
             # Where the user put it: keep the top edge fixed and grow downward.
@@ -269,6 +402,8 @@ class Overlay:
         self._title.setFrame_(NSMakeRect(PAD + 18, top, inner - 18 - HIDE_W - GAP, title_h))
         self._hide_button.setFrame_(NSMakeRect(WIDTH - PAD - HIDE_W, top, HIDE_W, title_h))
         self._body.setFrame_(NSMakeRect(PAD, top - GAP - body_h, inner, body_h))
+        if field_h:
+            self._field.setFrame_(NSMakeRect(PAD, PAD, inner, field_h))
         cursor = WIDTH - PAD
         for view in reversed(self._buttons):
             view.sizeToFit()
