@@ -971,6 +971,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     add_phone_app_parser(sub)
 
+    from rigsby_client.updater import add_parser as add_update_parser
+
+    add_update_parser(sub)
+
     p = sub.add_parser("memory", help="the notes Rigsby keeps (on this laptop, synced with your other devices)")
     msub = p.add_subparsers(dest="action")
     msub.add_parser("list", help="show the notes (default)")

@@ -37,6 +37,7 @@ client/
 | `setup [--email] [--name]` | `cmd_setup` | Once: signs in to the built-in server (`server_url()`) with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), saves `server.json`; restarts the background process if it runs. |
 | `signout` | `cmd_signout` | Stops the background process and deletes `server.json`. |
 | `start [--foreground --no-voice ...]` | `cmd_start` | Spawns `python -m rigsby_client start --foreground` detached (`daemon.spawn`); in the foreground it runs the voice `Listener` (macOS with the voice extras) or `daemon.run_headless` (connection, memory sync, portal), each updating a `daemon.Heartbeat`. |
+| `update` | `updater.cmd_update` | For a `uv tool` install: `uv tool upgrade`, then restarts the background process if it was running. On Windows it runs in a new window after this process and the background one end (running programs can't be replaced). Other installs are told how to update. |
 | `portal` | `cmd_portal` | Opens the running background process's portal in the default browser. |
 | `stop` | `cmd_stop` | SIGTERM to the background process (SIGKILL after 10 s). |
 | `status` | `cmd_status` | Background process (running since, connected, portal), account, memory (notes, last change, last sync, conflict); then the server: phone, connectors, current run, device, screen, accessibility and lock state. |
