@@ -2,7 +2,8 @@
 
 macOS uses Fn (hotkey.py), but on Windows and most Linux laptops Fn is handled by the keyboard itself and
 never reaches the system, so here you hold **Right Ctrl** to talk and press **Ctrl+Alt+C** to send this
-clipboard to your other devices (the same keys as ⌃⌥C on a Mac).
+clipboard to your other devices (the same keys as ⌃⌥C on a Mac). Tapping **Right Ctrl + Right Alt** together
+opens a text box to type in (fn + right ⌘ on a Mac).
 
 `KeyRouter` is pure logic (unit-tested); `install_key_listener` feeds it from pynput, which sees global
 keys on Windows and on Linux under X11 (under Wayland only keys typed into X11/XWayland apps).
@@ -18,22 +19,25 @@ from rigsby_client.voice.hotkey import FnHoldDetector
 
 HOLD_KEY_LABEL = "Right Ctrl"
 CLIP_SHORTCUT_LABEL = "Ctrl+Alt+C"
+TYPE_SHORTCUT_LABEL = "Right Ctrl + Right Alt"
 
 # Normalized key names that KeyRouter understands.
 HOLD, ESC, C, CTRL, ALT, SHIFT, SUPER, OTHER = "hold", "esc", "c", "ctrl", "alt", "shift", "super", "other"
-_MODIFIERS = {CTRL, ALT, SHIFT, SUPER}
+RIGHT_ALT = "right_alt"
 
 
 class KeyRouter:
-    """Turns key presses and releases into the hold detector's events and the clipboard shortcut.
+    """Turns key presses and releases into the hold detector's events and the clipboard and typing shortcuts.
 
     Calls go through `dispatch` (onto the listener's main loop), since pynput calls back on its own thread.
     Key repeat sends more presses while a key is held; those are ignored.
     """
 
     def __init__(self, detector: FnHoldDetector, on_clip_shortcut: Callable[[], None] | None,
-                 dispatch: Callable[[Callable[[], None]], None]):
+                 dispatch: Callable[[Callable[[], None]], None], on_type_shortcut: Callable[[], None] | None = None):
         self.detector = detector
+        self.on_type_shortcut = on_type_shortcut
+        self._type_armed = False  # Right Ctrl + Right Alt are (or were just) down, and nothing else was pressed
         self.on_clip_shortcut = on_clip_shortcut
         self.dispatch = dispatch
         self.down: set[str] = set()
@@ -43,13 +47,17 @@ class KeyRouter:
         self.down.add(key)
         if repeat:
             return
+        if key in (HOLD, RIGHT_ALT):
+            self._type_armed = {HOLD, RIGHT_ALT} <= self.down and not self.down & {SHIFT, SUPER, ALT}
+        elif key != CTRL:  # AltGr, on layouts that have it, also presses (left) Ctrl
+            self._type_armed = False
         if key == HOLD:
             self.dispatch(self.detector.fn_down)
             return
         if HOLD in self.down:  # anything else while Right Ctrl is held
             self.dispatch(self.detector.escape if key == ESC else self.detector.other_input)
         if (key == C and self.on_clip_shortcut is not None
-                and (CTRL in self.down or HOLD in self.down) and ALT in self.down
+                and (CTRL in self.down or HOLD in self.down) and self.down & {ALT, RIGHT_ALT}
                 and not self.down & {SHIFT, SUPER}):
             self.dispatch(self.on_clip_shortcut)
 
@@ -57,6 +65,11 @@ class KeyRouter:
         self.down.discard(key)
         if key == HOLD:
             self.dispatch(self.detector.fn_up)
+        # Only once both are up: with Ctrl or Alt still down, the first letters typed would be shortcuts.
+        if key in (HOLD, RIGHT_ALT) and self._type_armed and not self.down & {HOLD, RIGHT_ALT}:
+            self._type_armed = False
+            if self.on_type_shortcut is not None:
+                self.dispatch(self.on_type_shortcut)
 
 
 def _name(key) -> str:
@@ -69,7 +82,9 @@ def _name(key) -> str:
         return ESC
     if key in (Key.ctrl, Key.ctrl_l):
         return CTRL
-    if key in (Key.alt, Key.alt_l, Key.alt_r, getattr(Key, "alt_gr", Key.alt_r)):
+    if key in (Key.alt_r, getattr(Key, "alt_gr", Key.alt_r)):
+        return RIGHT_ALT
+    if key in (Key.alt, Key.alt_l):
         return ALT
     if key in (Key.shift, Key.shift_l, Key.shift_r):
         return SHIFT

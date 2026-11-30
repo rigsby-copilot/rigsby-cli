@@ -294,7 +294,7 @@ def test_detach_stops_recording_immediately_and_keeps_audio(monkeypatch):
 
 # Windows / Linux keys (voice/keys.py) ----------------------------------------------------------
 
-from rigsby_client.voice.keys import ALT, C, CTRL, ESC, HOLD, OTHER, SHIFT, KeyRouter  # noqa: E402
+from rigsby_client.voice.keys import ALT, C, CTRL, ESC, HOLD, OTHER, RIGHT_ALT, SHIFT, KeyRouter  # noqa: E402
 
 
 class _Detector:
@@ -422,3 +422,50 @@ def test_question_says_how_to_type_and_can_be_shown_again(monkeypatch):
     ui.deliver_answer("Ravi K")
     thread.join(2)
     assert result["value"] == "Ravi K"
+
+
+# Typing on Windows and Linux (Right Ctrl + Right Alt) -----------------------------
+
+def _type_router():
+    typed, clips = [], []
+    router = KeyRouter(_Detector(), on_clip_shortcut=lambda: clips.append(1), dispatch=lambda fn: fn(),
+                       on_type_shortcut=lambda: typed.append(1))
+    return router, typed, clips
+
+
+@pytest.mark.parametrize("down", [(HOLD, RIGHT_ALT), (RIGHT_ALT, HOLD), (HOLD, CTRL, RIGHT_ALT)])  # last: AltGr
+@pytest.mark.parametrize("backwards", [False, True])
+def test_type_shortcut_fires_once_when_both_are_released(down, backwards):
+    router, typed, _ = _type_router()
+    for key in down:
+        router.press(key)
+        router.press(key)  # repeat
+    up = list(reversed(down)) if backwards else list(down)
+    for key in up[:-1]:
+        router.release(key)
+    if CTRL not in down:
+        assert typed == []
+    router.release(up[-1])
+    assert typed == [1]
+
+
+@pytest.mark.parametrize("extra", [C, OTHER, ESC, SHIFT])
+def test_another_key_means_it_is_not_the_type_shortcut(extra):
+    router, typed, clips = _type_router()
+    for key in (HOLD, RIGHT_ALT, extra):
+        router.press(key)
+    for key in (extra, RIGHT_ALT, HOLD):
+        router.release(key)
+    assert typed == [] and clips == ([1] if extra == C else [])
+
+
+def test_right_ctrl_or_right_alt_alone_is_not_the_type_shortcut():
+    router, typed, _ = _type_router()
+    for key in (HOLD, RIGHT_ALT):
+        router.press(key)
+        router.release(key)
+    for key in (CTRL, RIGHT_ALT):
+        router.press(key)
+    for key in (RIGHT_ALT, CTRL):
+        router.release(key)
+    assert typed == []

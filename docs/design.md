@@ -110,6 +110,7 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 - `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. `escape()` cancels while Fn is held ("Cancelled") and returns True so the key can be dropped. Any other key or modifier cancels silently (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
 - `install_fn_monitor()` sets up an `NSEvent` global monitor for flags-changed and key-down events.
 - `is_type_shortcut()`: fn + right ⌘ in either order (device-dependent flag `0x10`); it spoils the hold and calls `on_type_shortcut`.
+- `typebox.py` (`TypeBox`) decides when the text box opens and what its text does, for both listeners. On Windows and Linux, `KeyRouter` reports Right Ctrl + Right Alt once both are released with no other key pressed, so Ctrl+Alt+C and AltGr are unaffected.
 - `install_escape_tap()` adds a `CGEventTap` on the main run loop that gives Esc to `escape()` and drops it (and its key-up) while Fn is held, so it doesn't close a dialog in the front app; it re-enables itself if macOS turns it off. If macOS refuses the tap, Esc still cancels through the monitor but also reaches the front app.
 - `accessibility_trusted()` wraps `AXIsProcessTrustedWithOptions`.
 

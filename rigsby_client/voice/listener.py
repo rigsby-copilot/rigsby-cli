@@ -33,6 +33,7 @@ from rigsby_client.watch.browser import BrowserWatcher
 from rigsby_client.watch.rules import Match, MemoryRules, RuleMatcher, extract_code
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
+from rigsby_client.voice.typebox import TypeBox
 from rigsby_client.voice.ui import (SHOW_MESSAGE, TYPE_KEY, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
 
 # A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
@@ -45,7 +46,7 @@ LEVEL_BARS = "▁▂▃▄▅▆▇█"
 FN_RELEASE_TICKS = 2
 
 
-class Listener:
+class Listener(TypeBox):
     def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
                  stt: str = "auto", locale: str = "en-US", watch_browser: bool = True,
                  portal_port: int | None = PORTAL_PORT, heartbeat=None):
@@ -291,43 +292,9 @@ class Listener:
 
         threading.Thread(target=work, daemon=True).start()
 
-    # Typing (fn + right ⌘, main thread) --------------------------------------------
+    # Typing (fn + right ⌘; typebox.py) ----------------------------------------------
 
-    def _on_type(self) -> None:
-        if self.overlay.typing:  # the shortcut again closes it; what was typed is kept for the next time
-            self.overlay.hide()
-            return
-        waiting = self._answering()
-        if waiting is None:
-            pending = self.hub.snapshot()[1]["waiting"]
-            if pending is not None and pending["kind"] == "approval":
-                return  # don't cover an approval
-            if self.busy:
-                self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
-                return
-        self.overlay.user_hidden = False
-        if waiting is not None:
-            self.overlay.prompt("Rigsby asks", waiting.question, "Your answer",
-                                on_submit=lambda text: self._typed_answer(waiting, text),
-                                on_close=waiting.show_question)
-        else:
-            self.overlay.prompt("Ask Rigsby", "enter to run · shift-enter for a new line · esc to close",
-                                "What should Rigsby do?", on_submit=self._typed, on_close=self.overlay.hide)
-
-    def _typed_answer(self, ui: OverlayUI, text: str) -> None:
-        if not ui.awaiting_answer:  # never run an answer as a command
-            self.overlay.show("That question has closed", "", tone="info", hide_after=2.5)
-            return
-        self.overlay.show(f"“{text}”", "", tone="busy")
-        ui.deliver_answer(text)
-
-    def _typed(self, text: str) -> None:
-        if self.busy:  # a run started elsewhere (portal) meanwhile
-            self.overlay.keep_draft(text)
-            self.overlay.show("Rigsby is busy", "What you typed is kept for the next time.", tone="info", hide_after=2.5)
-            return
-        self.busy = True  # claim it: the selection is read off the main thread first
-
+    def _run_typed(self, text: str) -> None:
         def work() -> None:
             selection = None
             time.sleep(0.15)  # the app in front has the keyboard again (for the ⌘C fallback)

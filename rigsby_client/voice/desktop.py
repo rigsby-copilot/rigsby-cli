@@ -2,7 +2,8 @@
 
 Hold Right Ctrl → the panel shows "Listening" and the mic records. Release → speech is transcribed on this
 computer with Whisper → the command runs on the Rigsby server, with progress, approvals (buttons) and
-questions (answered by holding Right Ctrl again) on the panel and in the portal. Ctrl+Alt+C sends this
+questions (answered by holding Right Ctrl again) on the panel and in the portal. Tapping Right Ctrl + Right Alt
+opens a text box in the panel, to type instead (typebox.py). Ctrl+Alt+C sends this
 clipboard to your other devices. The panel is a small always-on-top Tk window; without Tk (or a display)
 everything still shows in the portal.
 """
@@ -26,10 +27,11 @@ from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_client.voice import ui as ui_module
 from rigsby_client import sites
 from rigsby_client.voice.hotkey import USED_WITH_ANOTHER_KEY, FnHoldDetector
-from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, KeyRouter, install_key_listener,
-                                      wayland_warning)
+from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, TYPE_SHORTCUT_LABEL, KeyRouter,
+                                      install_key_listener, wayland_warning)
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command
+from rigsby_client.voice.typebox import TypeBox
 from rigsby_client.voice.ui import SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message
 from rigsby_client.watch.rules import extract_code
 from rigsby_core.models.task import TaskStatus, recap
@@ -95,6 +97,41 @@ TONE_COLORS = {"listen": "#ff4545", "busy": "#599eff", "warn": "#ffbf33", "ok": 
 WIDTH = 330
 
 
+class Foreground:
+    """Windows doesn't let a background program take the keyboard by itself: joining the front window's input
+    for a moment allows it. Elsewhere Tk's focus_force is enough, and the window manager gives focus back."""
+
+    def __init__(self):
+        self._before = 0
+
+    def take(self, root) -> None:
+        if sys.platform != "win32":
+            return
+        import ctypes
+
+        user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32
+        self._before = user32.GetForegroundWindow()
+        window = user32.GetAncestor(root.winfo_id(), 2) or root.winfo_id()  # GA_ROOT
+        other = user32.GetWindowThreadProcessId(self._before, None) if self._before else 0
+        mine = kernel32.GetCurrentThreadId()
+        joined = bool(other) and other != mine and user32.AttachThreadInput(mine, other, True)
+        try:
+            user32.SetForegroundWindow(window)
+        finally:
+            if joined:
+                user32.AttachThreadInput(mine, other, False)
+
+    def give_back(self) -> None:
+        if sys.platform == "win32" and self._before:
+            import ctypes
+
+            ctypes.windll.user32.SetForegroundWindow(self._before)
+        self._before = 0
+
+
+FIELD_MAX_LINES = 8
+
+
 class TkOverlay:
     """The floating panel at the top right of the screen. Public methods are safe from any thread."""
 
@@ -104,6 +141,10 @@ class TkOverlay:
         self.tk, self.loop = tk, loop
         self.on_user_hide: Callable[[], None] | None = None
         self._token = 0
+        self.typing = False
+        self._on_submit = self._on_close = None  # while the user types
+        self._draft = ""  # what was typed when another panel took over; back the next time
+        self._foreground = Foreground()
         root = tk.Tk()
         root.withdraw()
         root.title("Rigsby")
@@ -125,6 +166,13 @@ class TkOverlay:
         self.body.pack(fill="x", pady=(6, 0))
         self.buttons = tk.Frame(root, bg=bg)
         self.buttons.pack(fill="x", pady=(8, 0))
+        self.field = tk.Text(root, height=1, width=1, wrap="word", undo=True, relief="flat", padx=6, pady=5,
+                             bg="#2c2c33", fg=fg, insertbackground=fg, font="TkDefaultFont")
+        self.field.bind("<Return>", self._submit_typed)
+        self.field.bind("<KP_Enter>", self._submit_typed)
+        self.field.bind("<Shift-Return>", lambda _e: None)  # Tk's own: a new line
+        self.field.bind("<Escape>", self._cancel_typed)
+        self.field.bind("<KeyRelease>", lambda _e: self._fit_field())
         self.root = root
         loop.tk_root = root
 
@@ -140,14 +188,28 @@ class TkOverlay:
     def hide(self) -> None:
         self.loop.call_after(self._hide)
 
+    def prompt(self, title: str, body: str, placeholder: str, on_submit, on_close) -> None:
+        """Shows a text box with the keyboard in it. Enter: `on_submit(text)`; Esc: `on_close()`."""
+        self.loop.call_after(self._prompt, title, body, on_submit, on_close)
+
+    def keep_draft(self, text: str) -> None:
+        self._draft = text
+
     def reset_position(self) -> None:
         pass
 
     # Main thread ----------------------------------------------------------------------------
 
     def _show(self, title: str, body: str, tone: str, buttons: list[Button], hide_after: float | None) -> None:
+        self._end_typing(keep_draft=True)  # e.g. an approval: it must not inherit the keyboard
         self._token += 1
         token = self._token
+        self._fill(title, body, tone, buttons)
+        self._place()
+        if hide_after:
+            self.loop.call_later(hide_after, self._hide_if, token)
+
+    def _fill(self, title: str, body: str, tone: str, buttons: list[Button]) -> None:
         self.dot.configure(fg=TONE_COLORS.get(tone, TONE_COLORS["info"]))
         self.title.configure(text=title)
         self.body.configure(text=body)
@@ -160,6 +222,8 @@ class TkOverlay:
         for b in reversed(buttons):
             self.tk.Button(self.buttons, text=b.label, command=b.action,
                            default="active" if b.primary else "normal").pack(side="right", padx=(6, 0))
+
+    def _place(self) -> None:
         root = self.root
         root.update_idletasks()
         x = root.winfo_screenwidth() - max(WIDTH, root.winfo_reqwidth()) - 24
@@ -167,14 +231,67 @@ class TkOverlay:
         root.deiconify()
         root.lift()
         root.attributes("-topmost", True)
-        if hide_after:
-            self.loop.call_later(hide_after, self._hide_if, token)
+
+    def _prompt(self, title: str, body: str, on_submit, on_close) -> None:
+        self._token += 1  # no pending hide_after may close it
+        self._fill(title, body, "info", [])
+        self._on_submit, self._on_close = on_submit, on_close
+        self.typing = True
+        self.field.delete("1.0", "end")
+        self.field.insert("1.0", self._draft)
+        self.field.edit_reset()
+        self.field.pack(fill="x", pady=(8, 0), before=self.buttons)
+        self._fit_field()
+        self._foreground.take(self.root)
+        self.root.focus_force()
+        self.field.focus_force()
+        self.field.mark_set("insert", "end-1c")
+
+    def _typed_text(self) -> str:
+        return self.field.get("1.0", "end-1c")
+
+    def _fit_field(self) -> None:
+        if not self.typing:
+            return
+        self.root.update_idletasks()
+        lines = self.field.count("1.0", "end", "displaylines") or 1
+        lines = lines[0] if isinstance(lines, tuple) else lines
+        self.field.configure(height=min(max(1, lines), FIELD_MAX_LINES))
+        self._place()
+
+    def _end_typing(self, keep_draft: bool) -> None:
+        """Stop typing and give the keyboard back to the app in front."""
+        if not self.typing:
+            return
+        self._draft = self._typed_text() if keep_draft else ""
+        self.typing = False
+        self._on_submit = self._on_close = None
+        self.field.delete("1.0", "end")
+        self.field.pack_forget()
+        self.root.withdraw()  # leaving the screen gives up the keyboard
+        self._foreground.give_back()
+
+    def _submit_typed(self, _event=None) -> str:
+        text, submit = self._typed_text().strip(), self._on_submit
+        if text and submit is not None:
+            self._end_typing(keep_draft=False)
+            submit(text)
+        return "break"  # no new line
+
+    def _cancel_typed(self, _event=None) -> str:
+        close = self._on_close
+        self._end_typing(keep_draft=False)
+        self._token += 1
+        if close is not None:
+            close()
+        return "break"
 
     def _hide_if(self, token: int) -> None:
         if token == self._token:
             self._hide()
 
     def _hide(self) -> None:
+        self._end_typing(keep_draft=True)
         self._token += 1
         self.root.withdraw()
 
@@ -186,6 +303,14 @@ class TkOverlay:
 
 class LogSurface:
     """No Tk or no display: panels go to the log (and the portal, through MirrorSurface)."""
+
+    typing = False
+
+    def prompt(self, title: str, body: str, placeholder: str, on_submit, on_close) -> None:
+        print("No on-screen panel to type in: type it in the portal (rigsby portal).", flush=True)
+
+    def keep_draft(self, text: str) -> None:
+        pass
 
     def show(self, title: str, body: str = "", *, tone: str = "info", buttons=None, hide_after=None) -> None:
         print(f"[{tone}] {title}" + (f": {body}" if body else ""), flush=True)
@@ -214,7 +339,7 @@ def copy_to_clipboard(text: str) -> None:
     threading.Thread(target=clipboard.write, args=(text,), daemon=True).start()
 
 
-class DesktopListener:
+class DesktopListener(TypeBox):
     def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
                  portal_port: int | None = PORTAL_PORT, heartbeat=None):
         self.heartbeat = heartbeat
@@ -269,9 +394,11 @@ class DesktopListener:
         self.detector = FnHoldDetector(
             on_start=self._on_hold_start, on_stop=self._on_hold_end, on_cancel=self._on_hold_cancel,
             schedule=lambda delay, fn: self.loop.call_later(delay, fn), clock=time.monotonic, key_name=KEY)
-        router = KeyRouter(self.detector, on_clip_shortcut=self._send_clipboard, dispatch=self.loop.call_after)
+        router = KeyRouter(self.detector, on_clip_shortcut=self._send_clipboard, dispatch=self.loop.call_after,
+                           on_type_shortcut=self._on_type)
         try:
             self._keys = install_key_listener(router)
+            ui_module.TYPE_KEY["label"] = TYPE_SHORTCUT_LABEL
         except Exception as e:  # noqa: BLE001 - e.g. no X display
             print(f"! Can't watch the keyboard ({e}): no push-to-talk or {CLIP_SHORTCUT_LABEL}. "
                   "The portal and everything else still work.")
@@ -279,7 +406,8 @@ class DesktopListener:
             print("! " + warning)
         self.link.on_clipboard = lambda sender, text: self.loop.call_after(self._clipboard_arrived, sender, text)
         self.link.on_phone_message = lambda app: self.loop.call_after(self._message_arrived, app)
-        print(f"Rigsby is listening. Hold {KEY} and speak; release to run. {CLIP_SHORTCUT_LABEL} shares the clipboard.")
+        print(f"Rigsby is listening. Hold {KEY} and speak; release to run. Or tap {TYPE_SHORTCUT_LABEL} "
+              f"and type. {CLIP_SHORTCUT_LABEL} shares the clipboard.")
         if self.heartbeat is not None:
             self.heartbeat.update(message=f"Listening (hold {KEY})")
         signal.signal(signal.SIGINT, self._on_signal)
@@ -431,6 +559,9 @@ class DesktopListener:
             return
         self._start_run(text, source="voice")
 
+    def _run_typed(self, text: str) -> None:
+        self._start_run(text, spoken=False, source="typed")
+
     # Shared clipboard -----------------------------------------------------------------------
 
     def _send_clipboard(self) -> None:
@@ -443,7 +574,7 @@ class DesktopListener:
             except Exception as e:  # noqa: BLE001 - empty, too large, offline
                 message, tone = str(e), "error"
             print(("· " if tone == "info" else "! ") + message)
-            if not self.busy:
+            if not self.busy and not self.overlay.typing:
                 self.overlay.show("Clipboard", message, tone=tone, hide_after=3)
 
         threading.Thread(target=work, daemon=True, name="rigsby-clipboard-send").start()
@@ -451,13 +582,13 @@ class DesktopListener:
     def _clipboard_arrived(self, sender: str, text: str) -> None:
         from rigsby_client.clipboard import preview
 
-        if not self.busy:
+        if not self.busy and not self.overlay.typing:
             self.overlay.show(f"Clipboard from {sender}", preview(text), tone="info", hide_after=2.5)
 
     # Messages on the phone --------------------------------------------------------------------
 
     def _message_arrived(self, app: str) -> None:
-        if self.busy or self.recorder.recording:
+        if self.busy or self.recorder.recording or self.overlay.typing:
             return  # never interrupt
         print(f"\nNew {app} message on the phone")
         offer_message(self.overlay, app, lambda: self._show_message(app))

@@ -104,11 +104,11 @@ puts it back at the right edge).
 
 Speech is transcribed on the Mac; audio never leaves it.
 
-**Typing instead (macOS).** Press **fn + right ⌘** and the panel becomes a text box: **enter** runs it,
+**Typing instead.** Press **fn + right ⌘** (Windows and Linux: tap **Right Ctrl + Right Alt** together) and the panel becomes a text box: **enter** runs it,
 **shift-enter** adds a line, **esc** closes it (the shortcut again closes it too, keeping what you typed). If
 Rigsby is asking something, the same shortcut types the answer. If another panel needs the spot (an approval,
 say), it takes over without the keyboard, so Enter can never approve anything, and your text is there the next
-time. Selected text works as it does with voice.
+time. Selected text works as it does with voice (macOS).
 
 **Selected text.** Select text in any Mac app, then hold fn and say what to do with it: "send this to
 Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release fn and types it on
