@@ -24,6 +24,17 @@ rigsby status      # running or not, your account, memory age and last sync, ser
 rigsby stop
 ```
 
+To install or update the Android app on a phone connected by USB (USB debugging on; needs `adb`):
+
+```
+rigsby install-app           # the latest release of rigsby-android on GitHub; nothing to do if up to date
+rigsby install-app --check   # only compare versions
+```
+
+If the app on the phone is signed with a different key than the release, Android refuses the update.
+`rigsby install-app --replace` then uninstalls it first, after asking: that deletes its sign-in, saved
+pattern, Atlas settings and any rides not uploaded yet.
+
 The background process logs to `~/.config/rigsby/daemon/rigsby.log`; `rigsby start --foreground`
 runs it in the terminal instead.
 
