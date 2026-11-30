@@ -21,6 +21,7 @@ python3 install.py
 rigsby setup       # once: your email, the code emailed to it, and your name; the key stays on this laptop
 rigsby start       # Rigsby in the background: connection, memory sync, portal, push-to-talk (macOS)
 rigsby status      # running or not, your account, memory age and last sync, server and phone
+rigsby update      # update to the latest release with uv, and restart Rigsby (uv tool installs)
 rigsby portal      # open the portal in your default browser
 rigsby stop
 ```
