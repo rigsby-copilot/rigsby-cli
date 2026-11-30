@@ -282,7 +282,7 @@ def _run_foreground(args: argparse.Namespace) -> int:
         except ImportError as e:
             print(f"Voice is off: it needs the voice extras (python3 install.py client). ({e})", flush=True)
     elif not args.no_voice:
-        # Windows and Linux: hold Right Ctrl to talk, Ctrl+Alt+C to share the clipboard (voice/desktop.py).
+        # Windows and Linux: hold Ctrl to talk, Ctrl+Alt+C to share the clipboard (voice/desktop.py).
         try:
             import faster_whisper  # noqa: F401
             import pynput  # noqa: F401

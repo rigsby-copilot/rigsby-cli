@@ -40,7 +40,7 @@ voice = [
     "pyobjc-framework-applicationservices>=10 ; sys_platform == 'darwin'",
     "pyobjc-framework-cocoa>=10 ; sys_platform == 'darwin'",
     "sounddevice>=0.4",
-    # Windows and Linux (X11): hold Right Ctrl to talk, Ctrl+Alt+C to share the clipboard.
+    # Windows and Linux (X11): hold Ctrl to talk, Ctrl+Alt+C to share the clipboard.
     "pynput>=1.7 ; sys_platform != 'darwin'",
 ]
 whisper = [

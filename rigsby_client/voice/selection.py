@@ -5,8 +5,8 @@
 2. Fallback: press ⌘C, read the clipboard, then put the previous clipboard back. Only counts
    if the clipboard actually changed, so "nothing selected" stays nothing.
 
-Needs the Accessibility permission (already required for the fn key). Call it after fn is
-released: a synthetic ⌘C while fn is held would read as "fn used with another key".
+Needs the Accessibility permission (already required for the control key). Call it after control is
+released: a synthetic ⌘C while control is held would read as "control used with another key".
 """
 
 from __future__ import annotations

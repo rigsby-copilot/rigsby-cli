@@ -12,10 +12,8 @@ from typing import Callable, Protocol
 from rigsby_core.models.decision import Decision
 from rigsby_core.models.task import Step
 
-# The push-to-talk key as the panels name it: "fn" on macOS; the Windows/Linux listener sets "Right Ctrl".
-HOLD_KEY = {"label": "fn"}
-# How to type instead of speaking, where the listener offers it (macOS sets "fn + right ⌘").
-TYPE_KEY = {"label": ""}
+# The key as the panels name it: "control" on macOS; the Windows/Linux listener sets "Ctrl".
+HOLD_KEY = {"label": "control"}
 
 APPROVAL_TIMEOUT = 180.0
 ANSWER_TIMEOUT = 180.0
@@ -147,8 +145,7 @@ class OverlayUI:
         """The pending question (again, e.g. after the user closed the box they were typing the answer in)."""
         if not self.awaiting_answer:
             return
-        how = f"Hold {HOLD_KEY['label']} and say your answer, "
-        how += f"press {TYPE_KEY['label']} to type it, or use the portal." if TYPE_KEY["label"] else "or type it in the portal."
+        how = f"Hold {HOLD_KEY['label']} and say your answer, or tap it to type (or use the portal)."
         self.surface.show(
             "Rigsby asks", f"{self.question}\n\n{how}", tone="warn",
             buttons=[Button("Skip", lambda: self.deliver_answer("")), self.stop_button()],

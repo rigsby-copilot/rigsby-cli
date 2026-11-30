@@ -1,9 +1,9 @@
 """Push-to-talk on Windows and Linux, run by `rigsby start` there (the macOS version is listener.py).
 
-Hold Right Ctrl → the panel shows "Listening" and the mic records. Release → speech is transcribed on this
+Hold Ctrl → the panel shows "Listening" and the mic records. Release → speech is transcribed on this
 computer with Whisper → the command runs on the Rigsby server, with progress, approvals (buttons) and
-questions (answered by holding Right Ctrl again) on the panel and in the portal. Tapping Right Ctrl + Right Alt
-opens a text box in the panel, to type instead (typebox.py). Ctrl+Alt+C sends this
+questions (answered by holding or tapping Ctrl again) on the panel and in the portal. Tapping Ctrl
+opens a text box in the panel, to type instead (prompting.py). Ctrl+Alt+C sends this
 clipboard to your other devices. The panel is a small always-on-top Tk window; without Tk (or a display)
 everything still shows in the portal.
 """
@@ -26,12 +26,12 @@ from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServe
 from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_client.voice import ui as ui_module
 from rigsby_client import sites
-from rigsby_client.voice.hotkey import USED_WITH_ANOTHER_KEY, FnHoldDetector
-from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, TYPE_SHORTCUT_LABEL, KeyRouter,
+from rigsby_client.voice.hotkey import HoldDetector
+from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, KeyRouter, MouseWatch,
                                       install_key_listener, wayland_warning)
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command
-from rigsby_client.voice.typebox import TypeBox
+from rigsby_client.voice.prompting import Prompting
 from rigsby_client.voice.ui import SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message
 from rigsby_client.watch.rules import extract_code
 from rigsby_core.models.task import TaskStatus, recap
@@ -339,7 +339,7 @@ def copy_to_clipboard(text: str) -> None:
     threading.Thread(target=clipboard.write, args=(text,), daemon=True).start()
 
 
-class DesktopListener(TypeBox):
+class DesktopListener(Prompting):
     def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
                  portal_port: int | None = PORTAL_PORT, heartbeat=None):
         self.heartbeat = heartbeat
@@ -391,14 +391,14 @@ class DesktopListener(TypeBox):
         print(f"Loading speech model ({self.transcriber.model_name})…")
         threading.Thread(target=self._load_model, daemon=True).start()
 
-        self.detector = FnHoldDetector(
+        self.detector = HoldDetector(
             on_start=self._on_hold_start, on_stop=self._on_hold_end, on_cancel=self._on_hold_cancel,
+            on_tap=self._on_tap,
             schedule=lambda delay, fn: self.loop.call_later(delay, fn), clock=time.monotonic, key_name=KEY)
         router = KeyRouter(self.detector, on_clip_shortcut=self._send_clipboard, dispatch=self.loop.call_after,
-                           on_type_shortcut=self._on_type)
+                           mouse=MouseWatch(lambda: self.loop.call_after(self.detector.other_input)))
         try:
             self._keys = install_key_listener(router)
-            ui_module.TYPE_KEY["label"] = TYPE_SHORTCUT_LABEL
         except Exception as e:  # noqa: BLE001 - e.g. no X display
             print(f"! Can't watch the keyboard ({e}): no push-to-talk or {CLIP_SHORTCUT_LABEL}. "
                   "The portal and everything else still work.")
@@ -406,10 +406,10 @@ class DesktopListener(TypeBox):
             print("! " + warning)
         self.link.on_clipboard = lambda sender, text: self.loop.call_after(self._clipboard_arrived, sender, text)
         self.link.on_phone_message = lambda app: self.loop.call_after(self._message_arrived, app)
-        print(f"Rigsby is listening. Hold {KEY} and speak; release to run. Or tap {TYPE_SHORTCUT_LABEL} "
-              f"and type. {CLIP_SHORTCUT_LABEL} shares the clipboard.")
+        print(f"Rigsby is listening. Hold {KEY} and speak, release to run; or tap {KEY} and type. "
+              f"{CLIP_SHORTCUT_LABEL} shares the clipboard.")
         if self.heartbeat is not None:
-            self.heartbeat.update(message=f"Listening (hold {KEY})")
+            self.heartbeat.update(message=f"Listening (hold {KEY} to talk, tap it to type)")
         signal.signal(signal.SIGINT, self._on_signal)
         signal.signal(signal.SIGTERM, self._on_signal)
         self.loop.run()
@@ -480,17 +480,7 @@ class DesktopListener(TypeBox):
 
     # Push-to-talk (main loop) ---------------------------------------------------------------
 
-    def _answering(self) -> OverlayUI | None:
-        for ui in (self.ui, self.link.fallback_ui if self.link is not None else None):
-            if ui is not None and ui.awaiting_answer:
-                return ui
-        return None
-
-    def _on_hold_start(self) -> None:
-        answering = self._answering() is not None
-        if self.busy and not answering:
-            self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
-            return
+    def _start_listening(self, answering: bool) -> None:
         try:
             self.recorder.start()
         except Exception as e:  # noqa: BLE001
@@ -507,18 +497,16 @@ class DesktopListener(TypeBox):
             return
         if self.recorder.seconds >= MAX_SECONDS:
             if self.detector.held:
-                self.detector.fn_up()
+                self.detector.release()
             if self.recorder.recording:
-                self._on_hold_end()
+                self._finish_listening()
             return
         level = min(len(LEVEL_BARS) - 1, int(self.recorder.level * 60))
         seconds = time.monotonic() - self._listening_since
         self.overlay.set_title(f"Listening…  {LEVEL_BARS[: level + 1]:<8} {seconds:4.1f}s")
         self.loop.call_later(0.1, self._tick_level)
 
-    def _on_hold_end(self) -> None:
-        if not self.recorder.recording:
-            return
+    def _finish_listening(self) -> None:
         recording = self.recorder.detach()
         self.hub.set_phase("transcribing")
         self.overlay.show("Transcribing…", "", tone="busy")
@@ -533,19 +521,6 @@ class DesktopListener(TypeBox):
             self.loop.call_after(self._handle_text, text)
 
         threading.Thread(target=work, daemon=True).start()
-
-    def _on_hold_cancel(self, reason: str) -> None:
-        if self.recorder.recording:
-            threading.Thread(target=self.recorder.detach().finish, daemon=True).start()
-        self.hub.set_phase("running" if self.busy else "idle")
-        if reason.endswith(USED_WITH_ANOTHER_KEY):
-            if not self.busy:
-                self.overlay.hide()
-        elif reason == "Cancelled":
-            print("· Cancelled (esc)")
-            self.overlay.show("Cancelled", "", tone="info", hide_after=1.0)
-        else:
-            self.overlay.show(reason, "", tone="info", hide_after=1.5)
 
     def _handle_text(self, text: str) -> None:
         self.hub.set_phase("running" if self.busy else "idle")

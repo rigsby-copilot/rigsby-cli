@@ -48,7 +48,7 @@ export function NowView({ state }: { state: LiveState | null }) {
       ) : (
         <div className="empty small">
           <p>
-            Nothing yet. Hold <kbd>{/Mac/i.test(navigator.userAgent) ? "fn" : "Right Ctrl"}</kbd> and speak, or type below.
+            Nothing yet. Hold <kbd>{/Mac/i.test(navigator.userAgent) ? "control" : "Ctrl"}</kbd> and speak, tap it to type, or type below.
           </p>
         </div>
       )}

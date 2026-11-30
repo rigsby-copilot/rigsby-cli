@@ -2,8 +2,8 @@
 
 `rigsby start` launches `rigsby start --foreground` as a detached process (its own session, output to
 config_dir()/daemon/rigsby.log) and returns. That process keeps the connection to the server, answers
-memory syncs, serves the portal and, with the voice extras, listens for push-to-talk (macOS: hold Fn,
-voice/listener.py; Windows and Linux: hold Right Ctrl, voice/desktop.py). It
+memory syncs, serves the portal and, with the voice extras, listens for push-to-talk (hold Control;
+macOS: voice/listener.py; Windows and Linux: voice/desktop.py). It
 describes itself in config_dir()/daemon/state.json (`Heartbeat`), which `rigsby status` reads; a state
 file whose process is gone is stale and ignored. `rigsby stop` sends SIGTERM (SIGKILL after a wait).
 """

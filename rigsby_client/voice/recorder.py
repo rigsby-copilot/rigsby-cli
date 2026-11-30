@@ -1,4 +1,4 @@
-"""Microphone capture. The mic is opened only while Fn is held."""
+"""Microphone capture. The mic is opened only while the key is held."""
 
 from __future__ import annotations
 

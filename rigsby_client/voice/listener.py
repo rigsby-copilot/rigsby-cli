@@ -1,9 +1,9 @@
 """Push-to-talk, run by `rigsby start` (client/rigsby_client/daemon.py) on macOS.
 
-Press Fn + right ⌘ to type the command instead (Enter runs it, Esc closes).
-Hold Fn → overlay shows "Listening" and the mic records. Release → speech is transcribed on
+Tap Control to type a command (Enter runs it, Esc closes; prompting.py).
+Hold Control → overlay shows "Listening" and the mic records. Release → speech is transcribed on
 this Mac → the command runs on the Rigsby server, like `rigsby run`, with progress, approvals
-(buttons) and questions (answered by holding Fn again) on the overlay.
+(buttons) and questions (answered by holding or tapping Control again) on the overlay.
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from rigsby_core.models.task import TaskStatus, recap
 from rigsby_client import memory_repo, sites
 from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
-from rigsby_client.voice.hotkey import (USED_WITH_ANOTHER_KEY, FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
-                                        install_fn_monitor)
+from rigsby_client.voice.hotkey import (ControlKeys, HoldDetector, accessibility_trusted, control_is_down, input_count,
+                                        install_key_tap, install_monitors)
 from rigsby_client.voice.overlay import Overlay, copy_to_clipboard, play
 from rigsby_client.voice.recorder import MAX_SECONDS, Recorder
 from rigsby_client.voice.selection import selected_text as read_selection
@@ -33,8 +33,8 @@ from rigsby_client.watch.browser import BrowserWatcher
 from rigsby_client.watch.rules import Match, MemoryRules, RuleMatcher, extract_code
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
-from rigsby_client.voice.typebox import TypeBox
-from rigsby_client.voice.ui import (SHOW_MESSAGE, TYPE_KEY, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
+from rigsby_client.voice.prompting import Prompting
+from rigsby_client.voice.ui import (SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
 
 # A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
 # exit. Harmless, so keep it out of the terminal (the tracker reads this when it starts).
@@ -42,11 +42,11 @@ os.environ.setdefault("PYTHONWARNINGS", "ignore::UserWarning:multiprocessing.res
 
 _ACCESSORY_POLICY = 1  # no Dock icon, no menu bar
 LEVEL_BARS = "▁▂▃▄▅▆▇█"
-# Fn must read as released this many ticks in a row (0.1s each) before a missed release is assumed.
-FN_RELEASE_TICKS = 2
+# Control must read as released this many ticks in a row (0.1s each) before a missed release is assumed.
+RELEASE_TICKS = 2
 
 
-class Listener(TypeBox):
+class Listener(Prompting):
     def __init__(self, whisper_model: str = "base.en", claude_model: str | None = None, max_steps: int = 25,
                  stt: str = "auto", locale: str = "en-US", watch_browser: bool = True,
                  portal_port: int | None = PORTAL_PORT, heartbeat=None):
@@ -65,7 +65,7 @@ class Listener(TypeBox):
         self.portal_port = portal_port
         self._last_recap: str | None = None  # the previous run, so "that was wrong, remember…" makes sense
         self._listening_since = 0.0
-        self._fn_up_ticks = 0
+        self._up_ticks = 0
         self._stopping = False
         self.link: ServerLink | None = None
 
@@ -101,40 +101,41 @@ class Listener(TypeBox):
         app.setActivationPolicy_(_ACCESSORY_POLICY)
         self.overlay = MirrorSurface(Overlay(), self.hub)
         # Questions and approvals from runs started elsewhere (the phone, another laptop) are shown here too,
-        # instead of being refused: answered with the panel's buttons, by holding fn, or in the portal.
+        # instead of being refused: answered with the panel's buttons, with Control, or in the portal.
         self.link.fallback_ui = ElsewhereUI(
             self.overlay, lambda run_id: self.link.request("run.cancel", {"run_id": run_id}, timeout=15), hub=self.hub)
         self._start_portal()
 
         if not accessibility_trusted(prompt=True):
             print(
-                "Rigsby needs Accessibility access to notice the Fn key.\n"
+                "Rigsby needs Accessibility access to notice the control key.\n"
                 "  System Settings → Privacy & Security → Accessibility → enable your terminal app,\n"
                 "  then run `rigsby stop` and `rigsby start`."
             )
         print(f"Loading speech model ({self.transcriber.model_name})…")
         threading.Thread(target=self._load_model, daemon=True).start()
 
-        self.detector = FnHoldDetector(
+        self.detector = HoldDetector(
             on_start=self._on_hold_start,
             on_stop=self._on_hold_end,
             on_cancel=self._on_hold_cancel,
+            on_tap=self._on_tap,
+            activity=input_count,
             schedule=lambda delay, fn: AppHelper.callLater(delay, fn),
             clock=time.monotonic,
         )
-        TYPE_KEY["label"] = "fn + right ⌘"
-        self._monitor = install_fn_monitor(self.detector, on_clip_shortcut=self._send_clipboard,
-                                           on_type_shortcut=self._on_type)
+        keys = ControlKeys(self.detector, on_clip_shortcut=self._send_clipboard)
+        self._key_tap = install_key_tap(keys)
+        self._monitors = install_monitors(keys, with_keys=self._key_tap is None)
         self.link.on_clipboard = lambda sender, text: AppHelper.callAfter(self._clipboard_arrived, sender, text)
         self.link.on_phone_message = lambda app: AppHelper.callAfter(self._message_arrived, app)
-        self._escape_tap = install_escape_tap(self.detector)
-        if self._escape_tap is None:
-            print("Esc cancels while fn is held, but also reaches the app in front (macOS refused the key tap).")
+        if self._key_tap is None:
+            print("Esc cancels while control is held, but also reaches the app in front (macOS refused the key tap).")
         if self.watch_browser:
             self._start_browser_watch()
-        print("Rigsby is listening. Hold fn and speak; release to run. Or press fn + right ⌘ and type.")
+        print("Rigsby is listening. Hold control and speak, release to run; or tap control and type.")
         if self.heartbeat is not None:
-            self.heartbeat.update(message="Listening (hold fn)")
+            self.heartbeat.update(message="Listening (hold control to talk, tap it to type)")
         signal.signal(signal.SIGINT, self._on_signal)
         signal.signal(signal.SIGTERM, self._on_signal)
         self._keep_python_awake()
@@ -219,11 +220,7 @@ class Listener(TypeBox):
 
     # Push-to-talk (main thread) ------------------------------------------------
 
-    def _on_hold_start(self) -> None:
-        answering = self._answering() is not None
-        if self.busy and not answering:
-            self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
-            return
+    def _start_listening(self, answering: bool) -> None:
         try:
             self.recorder.start()
         except Exception as e:  # noqa: BLE001
@@ -232,19 +229,19 @@ class Listener(TypeBox):
         play("Tink")
         self.hub.set_phase("listening")
         self._listening_since = time.monotonic()
-        self._fn_up_ticks = 0
-        self.overlay.show("Listening…", "Release fn when you're done · esc to cancel" if not answering
-                          else "Say your answer, then release fn · esc to cancel",
+        self._up_ticks = 0
+        self.overlay.show("Listening…", "Release control when you're done · esc to cancel" if not answering
+                          else "Say your answer, then release control · esc to cancel",
                           tone="listen")
         self._tick_level()
 
     def _tick_level(self) -> None:
         if not self.recorder.recording:
             return
-        # The Fn-up event is not always delivered (e.g. under Secure Input, or when focus moves to
+        # The key-up event is not always delivered (e.g. under Secure Input, or when focus moves to
         # another app or Rigsby's panel mid-press). Check the key itself so listening always ends.
-        self._fn_up_ticks = 0 if self._fn_held() else self._fn_up_ticks + 1
-        if self._fn_up_ticks >= FN_RELEASE_TICKS or self.recorder.seconds >= MAX_SECONDS:
+        self._up_ticks = 0 if self._control_held() else self._up_ticks + 1
+        if self._up_ticks >= RELEASE_TICKS or self.recorder.seconds >= MAX_SECONDS:
             self._release()
             return
         level = min(len(LEVEL_BARS) - 1, int(self.recorder.level * 60))
@@ -253,22 +250,20 @@ class Listener(TypeBox):
         AppHelper.callLater(0.1, self._tick_level)
 
     @staticmethod
-    def _fn_held() -> bool:
+    def _control_held() -> bool:
         try:
-            return fn_is_down()
+            return control_is_down()
         except Exception:  # noqa: BLE001 - if we can't tell, rely on events
             return True
 
     def _release(self) -> None:
-        """End listening as if Fn had been released."""
+        """End listening as if control had been released."""
         if self.detector.held:
-            self.detector.fn_up()  # stop or cancel, like a real release
+            self.detector.release()  # stop or cancel, like a real release
         if self.recorder.recording:  # the detector had already let go: don't keep the mic open
-            self._on_hold_end()
+            self._finish_listening()
 
-    def _on_hold_end(self) -> None:
-        if not self.recorder.recording:
-            return
+    def _finish_listening(self) -> None:
         recording = self.recorder.detach()  # closing the stream can block, so do it off the main thread
         play("Pop")
         self.hub.set_phase("transcribing")
@@ -279,7 +274,7 @@ class Listener(TypeBox):
             audio = recording.finish()
             selection = None
             if not answering:
-                try:  # after fn is up, so the ⌘C fallback can't cancel the recording
+                try:  # after control is up, so the ⌘C fallback can't cancel the recording
                     selection = read_selection(own_pid=os.getpid())
                 except Exception as e:  # noqa: BLE001
                     print(f"Couldn't read the selected text: {e}")
@@ -292,7 +287,7 @@ class Listener(TypeBox):
 
         threading.Thread(target=work, daemon=True).start()
 
-    # Typing (fn + right ⌘; typebox.py) ----------------------------------------------
+    # Typing (tap control; prompting.py) -----------------------------------------------
 
     def _run_typed(self, text: str) -> None:
         def work() -> None:
@@ -340,26 +335,6 @@ class Listener(TypeBox):
         if not self.busy and not self.overlay.typing:
             self.overlay.show(f"Clipboard from {sender}", preview(text), tone="info", hide_after=2.5)
 
-    def _on_hold_cancel(self, reason: str) -> None:
-        if self.recorder.recording:
-            threading.Thread(target=self.recorder.detach().finish, daemon=True).start()
-        self.hub.set_phase("running" if self.busy else "idle")
-        if reason.endswith(USED_WITH_ANOTHER_KEY):
-            if not self.busy:
-                self.overlay.hide()
-        elif reason == "Cancelled":
-            print("· Cancelled (esc)")
-            self.overlay.show("Cancelled", "", tone="info", hide_after=1.0)
-        else:
-            self.overlay.show(reason, "", tone="info", hide_after=1.5)
-
-    def _answering(self) -> OverlayUI | None:
-        """The UI waiting for a spoken or typed answer: this laptop's run, or a run started elsewhere."""
-        for ui in (self.ui, self.link.fallback_ui if self.link is not None else None):
-            if ui is not None and ui.awaiting_answer:
-                return ui
-        return None
-
     def _handle_text(self, text: str, selection: str | None = None) -> None:
         self.hub.set_phase("running" if self.busy else "idle")
         if (waiting := self._answering()) is not None:
@@ -369,7 +344,7 @@ class Listener(TypeBox):
         if not text:
             self.overlay.show(
                 "Didn't catch that",
-                "Hold fn while speaking. If this keeps happening, allow Microphone access for your terminal app.",
+                "Hold control while speaking. If this keeps happening, allow Microphone access for your terminal app.",
                 tone="info", hide_after=3,
             )
             return

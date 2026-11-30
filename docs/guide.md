@@ -87,31 +87,43 @@ another one when it connects. The portal shows them. Press Ctrl‑C to stop a ru
 server stops after the current action). If the phone isn't connected, phone commands fail at once.
 
 
-## Voice: hold fn and speak (macOS; Right Ctrl on Windows and Linux)
+## The Control key: hold it to speak, tap it to type
 
 ```
 rigsby start                             # --locale en-IN, --stt whisper, --reset-position, --no-voice
 ```
 
-While Rigsby runs, hold **fn** (🌐), speak ("get my GitHub code for Rahul-Baradol"), release.
-Changed your mind? Press **esc** while still holding fn: the recording is dropped and nothing runs
-(the Esc doesn't reach the app in front).
+While Rigsby runs, on every system:
+
+- **Hold Control**, speak ("get my GitHub code for Rahul-Baradol"), release: it runs. Either Control key works.
+- **Tap Control** (press and let go): a text box opens, to type it instead.
+
+Control is also part of many shortcuts, so a press counts only if it is alone: any other key, click or scroll
+while it is down (Ctrl+C, ⌃-click, Ctrl+scroll) means it wasn't for Rigsby. Listening starts after 0.4 seconds. If
+you hold Control that long before pressing the other key, the panel shows briefly and goes away, and what the
+microphone heard is dropped.
+
+Changed your mind while speaking? Press **esc** while still holding Control: the recording is dropped and nothing runs
+(on macOS the Esc doesn't reach the app in front).
 A small panel on the right edge of the screen shows *Listening*, then each step with a **Stop**
 button. Approvals appear as **Approve / Deny** buttons (a click, never a spoken "yes"); if Rigsby
-asks a question, hold fn again and say the answer. Results (e.g. a 2FA code) stay on the panel with
+asks a question, hold Control again and say the answer, or tap it and type. Results (e.g. a 2FA code) stay on the panel with
 a **Copy** button. Drag the panel anywhere; it remembers the spot (`rigsby start --reset-position`
 puts it back at the right edge).
 
 Speech is transcribed on the Mac; audio never leaves it.
 
-**Typing instead.** Press **fn + right ⌘** (Windows and Linux: tap **Right Ctrl + Right Alt** together) and the panel becomes a text box: **enter** runs it,
-**shift-enter** adds a line, **esc** closes it (the shortcut again closes it too, keeping what you typed). If
-Rigsby is asking something, the same shortcut types the answer. If another panel needs the spot (an approval,
-say), it takes over without the keyboard, so Enter can never approve anything, and your text is there the next
-time. Selected text works as it does with voice (macOS).
+**Typing.** In the text box **enter** runs it, **shift-enter** adds a line, and **esc** closes it (tapping Control
+again closes it too, keeping what you typed). If another panel needs the spot (an approval, say), it takes over
+without the keyboard, so Enter can never approve anything, and your text is there the next time. Selected text
+works as it does with voice (macOS).
 
-**Selected text.** Select text in any Mac app, then hold fn and say what to do with it: "send this to
-Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release fn and types it on
+**Other things that use Control alone.** macOS dictation ("Press Control twice", System Settings → Keyboard →
+Dictation), Windows' "Show location of pointer when I press the CTRL key", and double-Ctrl in some editors also
+react to it; turn those off or give them another key if they get in the way.
+
+**Selected text.** Select text in any Mac app, then hold Control and say what to do with it: "send this to
+Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release Control and types it on
 the phone exactly as selected (the panel shows "With selected text: …"). The agent uses it only when
 your command refers to it. Rigsby reads the selection with the Accessibility permission it already has; in apps
 that don't expose it, it presses ⌘C and then restores your clipboard. Password fields are never read.
@@ -124,9 +136,7 @@ laptops, without a run. "remember https://… as grafana" works too, also with `
 credentials (tokens, passwords) are left out, since memory.md goes to your other devices and to Claude on runs.
 Reading the open tab is macOS only (Chrome, Safari, Edge, Brave, Arc, Vivaldi).
 
-**Windows and Linux.** Fn never reaches the system there (the keyboard handles it), so you hold
-**Right Ctrl** instead: hold it, speak, release; **esc** while holding cancels (it also reaches the app in
-front). The same panel appears at the top right, with the same buttons. Speech is transcribed on this
+**Windows and Linux.** **esc** while speaking also reaches the app in front. The same panel appears at the top right, with the same buttons. Speech is transcribed on this
 computer with Whisper. Install with `python3 install.py client` (answer yes to push-to-talk) or
 `pip install "rigsby[voice,whisper]"`; on Linux also install `python3-tk` for the panel and PortAudio
 (`libportaudio2`) for the microphone. Keys are seen everywhere on Windows and under X11; under Wayland only
@@ -478,7 +488,7 @@ Needs `git` on each laptop. The notes are sent to Claude with every run, so don'
   the model (~140 MB for `base.en`) downloads on first use.
 
 Spoken commands can mishear names ("unblink it" for "Blinkit"); Claude is told the command was
-spoken and checks app names with `find_app`. Quick fn taps and fn shortcuts (fn+F1, fn+arrows) are
+spoken and checks app names with `find_app`. Shortcuts that use Control are
 ignored.
 
 ### WhatsApp messages
@@ -520,11 +530,9 @@ The first URL read per browser makes macOS ask to let your terminal app control 
 (Privacy & Security → Automation); allow it.
 
 One-time setup for the terminal app you run it from:
-- **Accessibility** (System Settings → Privacy & Security → Accessibility): needed to see the fn key.
+- **Accessibility** (System Settings → Privacy & Security → Accessibility): needed to see the Control key.
   Restart Rigsby (`rigsby stop`, `rigsby start`) after granting it.
-- **Microphone**: macOS asks the first time you hold fn.
-- Keyboard settings → **Press 🌐 key to: Do Nothing**, so fn doesn't also open the emoji picker or
-  dictation.
+- **Microphone**: macOS asks the first time you hold Control.
 
 
 ## Safety
