@@ -39,6 +39,7 @@ client/
 | `start [--foreground --no-voice ...]` | `cmd_start` | Spawns `python -m rigsby_client start --foreground` detached (`daemon.spawn`); in the foreground it runs the voice `Listener` (macOS with the voice extras) or `daemon.run_headless` (connection, memory sync, portal), each updating a `daemon.Heartbeat`. |
 | `stop` | `cmd_stop` | SIGTERM to the background process (SIGKILL after 10 s). |
 | `status` | `cmd_status` | Background process (running since, connected, portal), account, memory (notes, last change, last sync, conflict); then the server: phone, connectors, current run, device, screen, accessibility and lock state. |
+| `install-app [--serial --check --force --replace]` | `phone_app.cmd_install_app` | Installs or updates Rigsby Android over adb from the latest GitHub release of rigsby-android, checked against its SHA-256. Uninstalls only with `--replace` and a typed yes (Android refuses an update signed with another key). |
 | `unlock` | `cmd_unlock` | Unlocks with the saved pattern after the user confirms. |
 | `screenshot [-o]`, `tree [--json]`, `apps [filter]`, `launch <app>` | | Phone commands through the server. |
 | `tap`, `swipe`, `back`, `home`, `type [--submit]` | `cmd_input` | One raw input through the server. |
