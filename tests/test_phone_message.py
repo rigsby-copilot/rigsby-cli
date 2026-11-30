@@ -5,7 +5,6 @@ import pytest
 
 from rigsby_client import biometric
 from rigsby_client.server_link import RemoteRun, ServerLink
-from rigsby_client.voice import desktop
 from rigsby_client.voice.ui import SHOW_MESSAGE, UNLOCK_ACTION, UnlockOfferUI
 
 
@@ -60,6 +59,9 @@ def test_the_fingerprint_is_still_checked(monkeypatch, match):
 
 
 def listener(busy=False):
+    pytest.importorskip("numpy")   # the voice extras
+    from rigsby_client.voice import desktop
+
     d = desktop.DesktopListener.__new__(desktop.DesktopListener)
     d.busy, d.overlay, d.started = busy, Surface(), []
     d.recorder = type("R", (), {"recording": False})()
