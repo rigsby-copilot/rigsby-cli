@@ -32,7 +32,7 @@ from rigsby_client.watch.browser import BrowserWatcher
 from rigsby_client.watch.rules import Match, MemoryRules, RuleMatcher, extract_code
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
-from rigsby_client.voice.ui import Button, ElsewhereUI, OverlayUI
+from rigsby_client.voice.ui import (SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
 
 # A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
 # exit. Harmless, so keep it out of the terminal (the tracker reads this when it starts).
@@ -122,6 +122,7 @@ class Listener:
         )
         self._monitor = install_fn_monitor(self.detector, on_clip_shortcut=self._send_clipboard)
         self.link.on_clipboard = lambda sender, text: AppHelper.callAfter(self._clipboard_arrived, sender, text)
+        self.link.on_phone_message = lambda app: AppHelper.callAfter(self._message_arrived, app)
         self._escape_tap = install_escape_tap(self.detector)
         if self._escape_tap is None:
             print("Esc cancels while fn is held, but also reaches the app in front (macOS refused the key tap).")
@@ -356,6 +357,18 @@ class Listener:
             return
         self._start_run(text, selected_text=selection, source="voice")
 
+    # Messages on the phone ---------------------------------------------------------
+
+    def _message_arrived(self, app: str) -> None:
+        if self.busy or self.recorder.recording:
+            return  # never interrupt
+        print(f"\nNew {app} message on the phone")
+        offer_message(self.overlay, app, lambda: self._show_message(app))
+
+    def _show_message(self, app: str) -> None:
+        if not self.busy:
+            self._start_run(f"Show my new {app} message", spoken=False, source=SHOW_MESSAGE)
+
     # Browser rules (memory.md) -----------------------------------------------------
 
     def _start_browser_watch(self) -> None:
@@ -402,7 +415,8 @@ class Listener:
                    source: str = "voice") -> None:
         self.busy = True
         cancel = threading.Event()
-        self.ui = OverlayUI(self.overlay, cancel, hub=self.hub)
+        ui_class = UnlockOfferUI if source == SHOW_MESSAGE else OverlayUI
+        self.ui = ui_class(self.overlay, cancel, hub=self.hub)
         self.hub.run_started(objective, source, selected_text)
         detail = "Starting…"
         print(f"\nObjective: {objective}")

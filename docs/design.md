@@ -37,6 +37,7 @@ client/
 | `setup [--email] [--name]` | `cmd_setup` | Once: signs in to the built-in server (`server_url()`) with an emailed code (`server_link.enroll`, `rigsby_core/enroll.py`), connects (mutual proof), saves `server.json`; restarts the background process if it runs. |
 | `signout` | `cmd_signout` | Stops the background process and deletes `server.json`. |
 | `start [--foreground --no-voice ...]` | `cmd_start` | Spawns `python -m rigsby_client start --foreground` detached (`daemon.spawn`); in the foreground it runs the voice `Listener` (macOS with the voice extras) or `daemon.run_headless` (connection, memory sync, portal), each updating a `daemon.Heartbeat`. |
+| `portal` | `cmd_portal` | Opens the running background process's portal in the default browser. |
 | `stop` | `cmd_stop` | SIGTERM to the background process (SIGKILL after 10 s). |
 | `status` | `cmd_status` | Background process (running since, connected, portal), account, memory (notes, last change, last sync, conflict); then the server: phone, connectors, current run, device, screen, accessibility and lock state. |
 | `install-app [--serial --check --force --replace]` | `phone_app.cmd_install_app` | Installs or updates Rigsby Android over adb from the latest GitHub release of rigsby-android, checked against its SHA-256. Uninstalls only with `--replace` and a typed yes (Android refuses an update signed with another key). |
@@ -90,6 +91,7 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 - `_on_signal()`: the first Ctrl-C cancels the run, stops recording, hides the overlay and exits with 130. A second Ctrl-C forces an exit.
 - `_load_model()` falls back from Apple speech to Whisper unless `--stt apple` was given.
 - Push-to-talk: `_on_hold_start` (mic on, "Tink" sound, level meter in `_tick_level`), `_on_hold_end` (transcribe in a thread, then `clean_command`), `_on_hold_cancel`, and `_handle_text` (sends an answer to a pending `ask`, or starts a run).
+- Messages on the phone: the server's `phone.message` event shows `offer_message`; **Unlock** starts a `phone_message` run with `UnlockOfferUI`, where that click approves the one lock-screen unlock (the fingerprint is still checked). Same in `desktop.py`.
 - Browser rules: `_start_browser_watch` starts `BrowserWatcher` with the rules in memory.md (`MemoryRules`). `_on_browser_url` passes URLs to `RuleMatcher`. `_offer` shows "Not now / Yes" on the overlay without interrupting a busy run, and `_accept` starts the rule's objective.
 - `_run()` runs the objective on the server with `remote_run(..., OverlayUI)` on a worker thread; approvals and questions arrive from the server. At the end it shows "Done / Stopped / Couldn't finish" with a **Copy code** button (digits taken with `extract_code`) or a **Copy** button.
 

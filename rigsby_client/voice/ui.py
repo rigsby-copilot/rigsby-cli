@@ -32,6 +32,16 @@ class Surface(Protocol):
     def hide(self) -> None: ...
 
 
+def _never_raises(log: Callable[[str], None]) -> Callable[[str], None]:
+    """Logging must never stop an approval from being shown (e.g. a log that can't encode "⚠")."""
+    def safe(message: str) -> None:
+        try:
+            log(message)
+        except Exception:  # noqa: BLE001
+            pass
+    return safe
+
+
 class OverlayUI:
     """Implements the orchestrator's UserInterface on an overlay `Surface`."""
 
@@ -39,7 +49,7 @@ class OverlayUI:
                  hub=None):
         self.surface = surface
         self.cancel_event = cancel_event
-        self.log = log
+        self.log = _never_raises(log)
         self.hub = hub  # rigsby_client.portal.hub.Hub, to show the run in the portal
         self._answer: list[str] | None = None
         self._answered = threading.Event()
@@ -153,6 +163,33 @@ class OverlayUI:
             if event.wait(0.2):
                 return not self.cancel_event.is_set()
         return False
+
+
+# The server's words for drawing the pattern on the lock screen (orchestrator.py, UNLOCK_ACTION).
+UNLOCK_ACTION = "unlock the phone's lock screen with your saved pattern"
+SHOW_MESSAGE = "phone_message"   # the run's source
+
+
+def offer_message(surface: Surface, app: str, accept: Callable[[], None]) -> None:
+    """A message arrived on the locked phone: offer to unlock it and show its notifications."""
+    surface.show(f"New {app or 'phone'} message", "Unlock your phone with your saved pattern and show its notifications?",
+                 tone="warn", buttons=[Button("Not now", surface.hide), Button("Unlock", accept, primary=True)],
+                 hide_after=45)
+
+
+class UnlockOfferUI(OverlayUI):
+    """A run started by clicking "Unlock" in `offer_message`: that click is the approval for the one lock-screen
+    unlock, so it isn't asked twice. Anything else is asked as usual, and the fingerprint check after an
+    approval (server_link._confirm) still happens."""
+
+    _unlock_approved = True
+
+    def confirm(self, action: str, reasons: list[str]) -> bool:
+        if self._unlock_approved and action == UNLOCK_ACTION:
+            self._unlock_approved = False
+            self.log(f"  ⚠  {action}: approved when you clicked Unlock")
+            return not self.cancel_event.is_set()
+        return super().confirm(action, reasons)
 
 
 class ElsewhereUI(OverlayUI):

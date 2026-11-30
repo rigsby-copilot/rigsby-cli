@@ -21,6 +21,7 @@ python3 install.py
 rigsby setup       # once: your email, the code emailed to it, and your name; the key stays on this laptop
 rigsby start       # Rigsby in the background: connection, memory sync, portal, push-to-talk (macOS)
 rigsby status      # running or not, your account, memory age and last sync, server and phone
+rigsby portal      # open the portal in your default browser
 rigsby stop
 ```
 
@@ -455,6 +456,15 @@ Needs `git` on each laptop. The notes are sent to Claude with every run, so don'
 Spoken commands can mishear names ("unblink it" for "Blinkit"); Claude is told the command was
 spoken and checks app names with `find_app`. Quick fn taps and fn shortcuts (fn+F1, fn+arrows) are
 ignored.
+
+### WhatsApp messages
+
+On the phone, tap **WhatsApp alerts on your laptop** in Rigsby and allow notification access. When a WhatsApp
+message arrives while the phone is locked or its screen is off, the panel and the portal ask whether to unlock
+it. **Unlock** asks for your fingerprint (where the laptop has a reader), draws your saved pattern and opens
+the phone's notifications; Claude isn't involved. Your laptops are told only that there is a message, never
+who sent it or what it says. Muted chats don't prompt, and prompts are at least 30 seconds apart. Needs the
+saved pattern, Rigsby Android 0.3.5 and push-to-talk running (not `--no-voice`).
 
 ### Browser rules
 

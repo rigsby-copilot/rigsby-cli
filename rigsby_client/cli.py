@@ -124,7 +124,8 @@ def cmd_setup(args: argparse.Namespace) -> int:
         link = ServerLink.open(ServerSettings(url, crypto.b64(key), crypto.key_id(key), 0), sync=False)
         status = link.request("status")
         link.close()
-        user_name = _ask_user_name(args.your_name, existing.user_name if existing else "")
+        same_profile = existing is not None and existing.email.lower() == email.lower()
+        user_name = _ask_user_name(args.your_name, existing.user_name if same_profile else "")
     except EnrollError as e:
         print(f"Not signed in: {e.message}")
         return 1
@@ -140,6 +141,13 @@ def cmd_setup(args: argparse.Namespace) -> int:
     returning = profile_store.saved(email.lower())
     if existing is not None and existing.key_id != crypto.key_id(key):
         _server_forgets(existing)   # the old key is replaced: the server needn't keep it
+    from rigsby_client import connector_keys
+
+    if existing is not None and not same_profile:
+        if connector_keys.forget():   # another profile's: never lent to this one's runs
+            print(f"Deleted the Slack, GitHub and Atlas keys kept here for {existing.email or 'the previous sign-in'}.")
+    elif existing is not None:
+        connector_keys.claim()
     save_settings(url, key, email.lower(), user_name)
     print(f"Signed in to {display_url(url)} as {email.lower()} (this laptop's fingerprint {crypto.key_id(key)}).")
     print(f"Your bots are called “{clean_user_name(user_name)} (rigsby)”.")
@@ -305,6 +313,29 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
     print("Stopped Rigsby." if daemon.stop() else "Rigsby is not running.")
     return 0
+
+
+def cmd_portal(args: argparse.Namespace) -> int:
+    """Opens the portal the background process serves, in the default browser."""
+    import webbrowser
+
+    from rigsby_client import daemon
+
+    state = daemon.running()
+    if state is None:
+        print("Rigsby is not running. Start it: rigsby start")
+        return 1
+    url = str(state.get("portal") or "")
+    if not url:
+        print("Rigsby is running without its portal (--no-portal, still starting, or its port is in use). "
+              "Restart it: rigsby stop, then rigsby start")
+        return 1
+    try:
+        opened = webbrowser.open(url)
+    except webbrowser.Error:
+        opened = False
+    print(f"Portal: {url}" if opened else f"Couldn't open a browser; go to {url}")
+    return 0 if opened else 1
 
 
 def cmd_clip(args: argparse.Namespace) -> int:
@@ -835,6 +866,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-portal", action="store_true", help="don't serve the portal")
     p.set_defaults(func=cmd_start)
     sub.add_parser("stop", help="stop Rigsby in the background").set_defaults(func=cmd_stop)
+    sub.add_parser("portal", help="open the portal in your default browser").set_defaults(func=cmd_portal)
     p = sub.add_parser("clip", help="send this clipboard (or the given text) to your other devices' clipboards")
     p.add_argument("text", nargs="*", help="text to send instead of the clipboard (or pipe it in)")
     p.set_defaults(func=cmd_clip)
@@ -955,7 +987,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _printable_output() -> None:
+    """Windows gives redirected output (the background process's log) an encoding without ⚠, → or most names:
+    printing those would raise in the middle of, say, an approval."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                if sys.platform == "win32" and not stream.isatty():
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+                else:
+                    stream.reconfigure(errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _printable_output()
     args = build_parser().parse_args(argv)
     try:
         return args.func(args)

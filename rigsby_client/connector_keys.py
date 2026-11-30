@@ -6,7 +6,7 @@ that has a key set can lend it, so set each one on at least one laptop that is u
 
 Stored in config_dir()/connectors.json (0600); `rigsby slack|github|atlas` change it (Slack's app token stays here: only
 slack_agent.py uses it), and
-`rigsby signout` deletes it with the laptop's key. The shapes are in rigsby_core/connectors.py.
+`rigsby signout`, or signing in as someone else, deletes it with the laptop's key. The shapes are in rigsby_core/connectors.py.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from rigsby_core.connectors import valid_atlas_url, valid_slack_token, valid_tok
 from rigsby_core.models.action import _REPO
 
 KINDS = ("slack", "github", "atlas")
+OWNER = "owner"   # in connectors.json: the email whose keys these are
 
 
 class KeysError(ValueError):
@@ -31,18 +32,56 @@ def path() -> Path:
     return config.config_dir() / "connectors.json"
 
 
-def load() -> dict[str, Any]:
+def _read() -> dict[str, Any]:
     try:
         data = json.loads(path().read_text())
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if k in KINDS and isinstance(v, dict)} if isinstance(data, dict) else {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ours(data: dict[str, Any]) -> bool:
+    """Whether these keys belong to the profile signed in now. A file from before keys named their owner
+    counts if it was written since this sign-in, or if no other profile has used this laptop."""
+    from rigsby_client import profile_store
+    from rigsby_client.server_link import load_settings
+
+    email = profile_store.active_email()
+    if OWNER in data:
+        return data[OWNER] == email
+    settings = load_settings()
+    try:
+        if settings is not None and path().stat().st_mtime >= settings.paired_at:
+            return True
+    except OSError:
+        return False
+    others = [p for p in profile_store.profiles_dir().glob("*/owner.json")
+              if p.parent.name != profile_store.slug(email)]
+    return not others
+
+
+def claim() -> None:
+    """Marks keys that are ours with their owner (before signing in again, as the same profile)."""
+    data = load()
+    if data:
+        _save(data)
+
+
+def load() -> dict[str, Any]:
+    """The signed-in profile's keys; another profile's are never used."""
+    data = _read()
+    if not _ours(data):
+        return {}
+    return {k: v for k, v in data.items() if k in KINDS and isinstance(v, dict)}
 
 
 def _save(data: dict[str, Any]) -> None:
     target = path()
     target.parent.mkdir(parents=True, exist_ok=True)
+    from rigsby_client import profile_store
+
     clean = {k: v for k, v in data.items() if v}
+    clean[OWNER] = profile_store.active_email()
     tmp = target.with_suffix(".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:

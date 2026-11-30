@@ -223,6 +223,8 @@ class ServerLink:
         self.sync_on_connect = True
         # Shared clipboard: text another device sent is put on this clipboard, then this is called (from, text).
         self.on_clipboard: Callable[[str, str], None] | None = None
+        # A message arrived on the locked phone (its app's name, nothing else): offer to show it.
+        self.on_phone_message: Callable[[str], None] | None = None
         self.memory_repo_factory = None  # default: this laptop's repo (tests give each link its own)
         self.run_history = None  # run_history.RunHistory; only the background process keeps run history
         # Claude Code jobs (jobs.py): only the background process takes them, so short commands don't.
@@ -450,6 +452,10 @@ class ServerLink:
         if name == "clip.received":
             self._clipboard_received(str(p.get("from") or "another device"), str(p.get("text") or ""))
             return
+        if name == "phone.message":
+            if self.on_phone_message is not None:
+                self.on_phone_message(str(p.get("app") or "")[:30])
+            return
         if name == "job.changed":
             if self.on_job_changed is not None and isinstance(p.get("job"), dict):
                 self.on_job_changed(p["job"])
@@ -529,7 +535,8 @@ def remote_run(link: ServerLink, objective: str, ui, *, cancel: threading.Event 
         try:
             started = link.request("run.start", {
                 "objective": objective, "spoken": spoken, "selected_text": selected_text, "source": source,
-                "previous": previous, "model": model, "max_steps": max_steps})
+                "previous": previous, "model": model, "max_steps": max_steps,
+                "user_name": getattr(getattr(link, "settings", None), "user_name", "") or ""})
         except RemoteError as e:
             return _failed(objective, e.message)
         except ServerUnavailable as e:
