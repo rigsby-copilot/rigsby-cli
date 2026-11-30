@@ -115,7 +115,7 @@ front). The same panel appears at the top right, with the same buttons. Speech i
 computer with Whisper. Install with `python3 install.py client` (answer yes to push-to-talk) or
 `pip install "rigsby[voice,whisper]"`; on Linux also install `python3-tk` for the panel and PortAudio
 (`libportaudio2`) for the microphone. Keys are seen everywhere on Windows and under X11; under Wayland only
-while an X11 app is in front. Selected text and browser triggers are macOS only.
+while an X11 app is in front. Selected text and browser rules are macOS only.
 
 
 ## Rooms: work with other people's Rigsbys
@@ -456,26 +456,31 @@ Spoken commands can mishear names ("unblink it" for "Blinkit"); Claude is told t
 spoken and checks app names with `find_app`. Quick fn taps and fn shortcuts (fn+F1, fn+arrows) are
 ignored.
 
-### Sign-in helper
+### Browser rules
 
-While Rigsby runs it also watches the browser, cheaply: only when a browser is in front, it
-reads the current tab's URL every 2 seconds (AppleScript; Chrome, Safari, Arc, Brave, Edge, Vivaldi,
-Chromium; not Firefox). URLs are matched on the laptop and never sent anywhere; Claude is only used
-after you accept.
+While Rigsby runs (macOS, with push-to-talk) it can watch the browser and offer to do something when you
+open a site. The rules are notes in your memory, one line each:
 
-On an AWS sign-in page (`signin.aws.amazon.com`, `<alias>.signin.aws.amazon.com`, `*.awsapps.com`)
-the panel asks **"Get your AWS code from Authenticator?"**. **Yes** runs the agent to read the code
-from Microsoft Authenticator on the phone; **Copy code** puts just the digits on the clipboard. It
-asks once each time you land on the sign-in page (e.g. again after signing out), and never interrupts a running
-task. Turn it off with `--no-watch`.
-
-Add your own sites in `~/.config/rigsby/triggers.json`:
-
-```json
-[{"name": "github", "hosts": ["github.com"], "title": "GitHub 2FA",
-  "question": "Get your GitHub code?",
-  "objective": "Open Microsoft Authenticator and get the current code for my GitHub account{account_hint}"}]
 ```
+- If the site opened is signin.aws.amazon.com, *.awsapps.com, then prompt to open Microsoft Authenticator
+- When I open github.com/sessions, prompt to get my GitHub code from Microsoft Authenticator
+```
+
+Add one with `rigsby memory add "If the site opened is …, then prompt to …"`, in `rigsby memory edit` or in
+the portal. A rule starts with **if**, **when** or **whenever**, names the sites, then says **prompt**
+(or **ask**, **offer**) **to** and what to do. Changes apply within seconds, and sync to your other laptops.
+
+- `example.com` also matches its subdomains; `*.example.com` matches only subdomains.
+- `example.com/login` matches that page and those under it; `localhost:3000` needs that port.
+- One prompt per visit: again after you leave the site and come back. It never interrupts a running task.
+
+The panel shows what you wrote, with **Not now** and **Yes**. **Yes** runs it as a command that names the
+site's host. If the result has a one-time code, **Copy code** puts just the digits on the clipboard. There
+are no built-in sites, and `triggers.json` is no longer used.
+
+Only when there are rules and a browser is in front does Rigsby read the current tab's URL, every 2 seconds
+(AppleScript; Chrome, Safari, Arc, Brave, Edge, Vivaldi, Chromium; not Firefox). URLs are matched on the
+laptop; nothing is sent until you click **Yes**, and then only the host. Turn it off with `--no-watch`.
 
 The first URL read per browser makes macOS ask to let your terminal app control that browser
 (Privacy & Security → Automation); allow it.
