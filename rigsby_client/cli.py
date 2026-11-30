@@ -611,6 +611,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     objective = " ".join(args.objective).strip() or input("What should Rigsby do? ").strip()
     if not objective:
         return 1
+    from rigsby_client import sites
+
+    from rigsby_client.memory_repo import MemoryRepoError
+
+    try:
+        site = None if args.dry_run else sites.handle(objective, _memory_repo, on_saved=_sync_memory)
+    except MemoryRepoError:  # e.g. no git: the agent takes it
+        site = None
+    if site is not None:
+        print(site.message)
+        return 0 if site.ok else 1
     link = _link()
     cancel = threading.Event()
     print(f"Objective: {objective}  (Ctrl-C to stop)")

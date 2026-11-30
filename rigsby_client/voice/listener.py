@@ -1,5 +1,6 @@
 """Push-to-talk, run by `rigsby start` (client/rigsby_client/daemon.py) on macOS.
 
+Press Fn + right ⌘ to type the command instead (Enter runs it, Esc closes).
 Hold Fn → overlay shows "Listening" and the mic records. Release → speech is transcribed on
 this Mac → the command runs on the Rigsby server, like `rigsby run`, with progress, approvals
 (buttons) and questions (answered by holding Fn again) on the overlay.
@@ -20,7 +21,7 @@ from PyObjCTools import AppHelper
 from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_core import config
 from rigsby_core.models.task import TaskStatus, recap
-from rigsby_client import memory_repo
+from rigsby_client import memory_repo, sites
 from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
 from rigsby_client.voice.hotkey import (USED_WITH_ANOTHER_KEY, FnHoldDetector, accessibility_trusted, fn_is_down, install_escape_tap,
@@ -32,7 +33,7 @@ from rigsby_client.watch.browser import BrowserWatcher
 from rigsby_client.watch.rules import Match, MemoryRules, RuleMatcher, extract_code
 from rigsby_client.voice.apple import AppleSpeechUnavailable
 from rigsby_client.voice.transcriber import WhisperTranscriber, clean_command, make_transcriber
-from rigsby_client.voice.ui import (SHOW_MESSAGE, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
+from rigsby_client.voice.ui import (SHOW_MESSAGE, TYPE_KEY, Button, ElsewhereUI, OverlayUI, UnlockOfferUI, offer_message)
 
 # A dependency leaves a multiprocessing lock behind; its tracker process warns about it at
 # exit. Harmless, so keep it out of the terminal (the tracker reads this when it starts).
@@ -120,7 +121,9 @@ class Listener:
             schedule=lambda delay, fn: AppHelper.callLater(delay, fn),
             clock=time.monotonic,
         )
-        self._monitor = install_fn_monitor(self.detector, on_clip_shortcut=self._send_clipboard)
+        TYPE_KEY["label"] = "fn + right ⌘"
+        self._monitor = install_fn_monitor(self.detector, on_clip_shortcut=self._send_clipboard,
+                                           on_type_shortcut=self._on_type)
         self.link.on_clipboard = lambda sender, text: AppHelper.callAfter(self._clipboard_arrived, sender, text)
         self.link.on_phone_message = lambda app: AppHelper.callAfter(self._message_arrived, app)
         self._escape_tap = install_escape_tap(self.detector)
@@ -128,7 +131,7 @@ class Listener:
             print("Esc cancels while fn is held, but also reaches the app in front (macOS refused the key tap).")
         if self.watch_browser:
             self._start_browser_watch()
-        print("Rigsby is listening. Hold fn and speak; release to run.")
+        print("Rigsby is listening. Hold fn and speak; release to run. Or press fn + right ⌘ and type.")
         if self.heartbeat is not None:
             self.heartbeat.update(message="Listening (hold fn)")
         signal.signal(signal.SIGINT, self._on_signal)
@@ -288,6 +291,54 @@ class Listener:
 
         threading.Thread(target=work, daemon=True).start()
 
+    # Typing (fn + right ⌘, main thread) --------------------------------------------
+
+    def _on_type(self) -> None:
+        if self.overlay.typing:  # the shortcut again closes it; what was typed is kept for the next time
+            self.overlay.hide()
+            return
+        waiting = self._answering()
+        if waiting is None:
+            pending = self.hub.snapshot()[1]["waiting"]
+            if pending is not None and pending["kind"] == "approval":
+                return  # don't cover an approval
+            if self.busy:
+                self.overlay.show("Rigsby is busy", "Click Stop to cancel the current task.", tone="info", hide_after=2.5)
+                return
+        self.overlay.user_hidden = False
+        if waiting is not None:
+            self.overlay.prompt("Rigsby asks", waiting.question, "Your answer",
+                                on_submit=lambda text: self._typed_answer(waiting, text),
+                                on_close=waiting.show_question)
+        else:
+            self.overlay.prompt("Ask Rigsby", "enter to run · shift-enter for a new line · esc to close",
+                                "What should Rigsby do?", on_submit=self._typed, on_close=self.overlay.hide)
+
+    def _typed_answer(self, ui: OverlayUI, text: str) -> None:
+        if not ui.awaiting_answer:  # never run an answer as a command
+            self.overlay.show("That question has closed", "", tone="info", hide_after=2.5)
+            return
+        self.overlay.show(f"“{text}”", "", tone="busy")
+        ui.deliver_answer(text)
+
+    def _typed(self, text: str) -> None:
+        if self.busy:  # a run started elsewhere (portal) meanwhile
+            self.overlay.keep_draft(text)
+            self.overlay.show("Rigsby is busy", "What you typed is kept for the next time.", tone="info", hide_after=2.5)
+            return
+        self.busy = True  # claim it: the selection is read off the main thread first
+
+        def work() -> None:
+            selection = None
+            time.sleep(0.15)  # the app in front has the keyboard again (for the ⌘C fallback)
+            try:
+                selection = read_selection(own_pid=os.getpid())
+            except Exception as e:  # noqa: BLE001
+                print(f"Couldn't read the selected text: {e}")
+            AppHelper.callAfter(self._start_run, text, False, selection, "typed")
+
+        threading.Thread(target=work, daemon=True, name="rigsby-typed").start()
+
     def _open_room(self, room_id: str) -> None:
         """A room's collaboration.md changed differently on two devices: open the editor in the portal."""
         import webbrowser
@@ -311,7 +362,7 @@ class Listener:
             except Exception as e:  # noqa: BLE001 - empty, too large, offline
                 message, tone = str(e), "error"
             print(("· " if tone == "info" else "! ") + message)
-            if not self.busy:
+            if not self.busy and not self.overlay.typing:
                 AppHelper.callAfter(self.overlay.show, "Clipboard", message, tone=tone, hide_after=3)
 
         threading.Thread(target=work, daemon=True, name="rigsby-clipboard-send").start()
@@ -319,7 +370,7 @@ class Listener:
     def _clipboard_arrived(self, sender: str, text: str) -> None:
         from rigsby_client.clipboard import preview
 
-        if not self.busy:
+        if not self.busy and not self.overlay.typing:
             self.overlay.show(f"Clipboard from {sender}", preview(text), tone="info", hide_after=2.5)
 
     def _on_hold_cancel(self, reason: str) -> None:
@@ -360,7 +411,7 @@ class Listener:
     # Messages on the phone ---------------------------------------------------------
 
     def _message_arrived(self, app: str) -> None:
-        if self.busy or self.recorder.recording:
+        if self.busy or self.recorder.recording or self.overlay.typing:
             return  # never interrupt
         print(f"\nNew {app} message on the phone")
         offer_message(self.overlay, app, lambda: self._show_message(app))
@@ -393,7 +444,7 @@ class Listener:
             AppHelper.callAfter(self._offer, match)
 
     def _offer(self, match: Match) -> None:
-        if self.busy or self.recorder.recording:
+        if self.busy or self.recorder.recording or self.overlay.typing:
             print(f"\n{match.host} is open, but rigsby is busy; will offer on the next visit")
             return  # never interrupt
         print(f"\n{match.host} is open: {match.rule.question}")
@@ -408,6 +459,11 @@ class Listener:
     def _accept(self, match: Match) -> None:
         if not self.busy:
             self._start_run(match.objective, spoken=False, source="trigger")
+
+    @staticmethod
+    def _front_tab() -> str | None:
+        """The front browser tab's link, for "remember this site as …"."""
+        return BrowserWatcher(on_url=lambda url: None).current_url()
 
     # Agent runs (worker thread) --------------------------------------------------
 
@@ -432,8 +488,15 @@ class Listener:
     def _run(self, objective: str, cancel: threading.Event, spoken: bool = True,
              selected_text: str | None = None, source: str = "voice") -> None:
         task = None
-        error = "Rigsby hit an error"
+        error, status = "Rigsby hit an error", "failed"
         try:
+            site = sites.for_listener(self.link, objective, source, current_url=self._front_tab)
+            if site is not None:  # done here: no run
+                error, status = site.message, "completed" if site.ok else "failed"
+                print(site.message)
+                self.overlay.show("Done" if site.ok else "Couldn't do that", site.message,
+                                  tone="ok" if site.ok else "error", hide_after=6)
+                return
             task = remote_run(self.link, objective, self.ui, cancel=cancel, spoken=spoken,
                               selected_text=selected_text, source=source, previous=self._last_recap,
                               model=self.claude_model, max_steps=self.max_steps)
@@ -463,7 +526,7 @@ class Listener:
             if task is not None:
                 self.hub.run_finished(task)
             else:
-                self.hub.run_finished(None, "failed", error)
+                self.hub.run_finished(None, status, error)
 
 
 class _PortalController:

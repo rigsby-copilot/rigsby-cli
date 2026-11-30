@@ -77,6 +77,16 @@ for `rigsby start` (both the voice listener and the headless process). Short com
 The portal shows every laptop's jobs. `GET /api/jobs` and `POST /api/jobs/<id>/cancel` go through the server, which gathers them live. The live state's `jobs_version` is bumped when a job changes here or on another laptop (`attach(link, on_any_change=hub.jobs_changed)`), so the Jobs tab (`web/src/JobsView.tsx`) reloads; it also polls every 15 s. `jobs_cli.py` holds `rigsby job` / `rigsby jobs`: `parse_when` reads `18:30`, `9:15 pm`, `in 2h`,
 `45m` and `2026-11-29 09:00`, and a relative `--dir` is made absolute on this laptop.
 
+### Sessions started directly (`claude_sessions.py`)
+
+`ClaudeSessions` polls `<claude dir>/projects/*/*.jsonl` every 3 s (newest 100, new bytes only) and folds each
+transcript into one entry with `origin: "direct"`. A transcript that stops mid-answer is checked against
+`<claude dir>/sessions/*.json` (live process, idle or busy). Jobs run with `--session-id` from `new_session_id()`
+(prefix `52494753-`) so they aren't listed twice; older jobs are matched by the session id in their logs.
+`jobs.list` carries `shared()` (title, folder, status, times); `RemoteBackend.jobs` puts this laptop's full
+entries back in. They send no `job.changed` (no phone toast or activity line per answer): other devices see
+them when they list. `job.cancel` on one is refused (`direct_session`).
+
 ## Memory (`memory_repo.py`, `memory_sync.py`)
 
 `MemoryRepo` keeps `memory.md` in `config_dir()/memory` as a git repository (needs `git`). Every change is a commit (`add_note`, `forget`, `save` with a base check, hand edits committed before syncing). `bundle(exclude)` is a git bundle of our history minus the peer's commits; `apply(bundle)` fetches it to `refs/rigsby/peer` and fast-forwards, merges (both parents), combines conflict hunks where both sides only added lines, or leaves a real conflict pending (`conflict()` gives ours, theirs, base and a diff3 text; `resolve(text)` commits the merge). `MemoryHandlers` answers `memory.read`, `memory.append`, `sync.state`, `sync.bundle`, `sync.apply`, `sync.seed`; every connection announces itself for a sync. `rigsby memory` (list, add, forget, edit, log, sync, resolve) works on the local repo and then syncs. The portal's `/api/memory` reads and writes this repo, `/api/memory/conflict` and `/api/memory/resolve` drive the conflict editor, which the background process (`rigsby start`) opens in the browser when a sync needs the user. `last_changed()` and `last_synced()` (marked on every `sync.state`/`sync.apply`) feed `rigsby status`.
@@ -99,6 +109,7 @@ A docstring only: hold Fn, speak, release. Install with `uv sync --extra voice`.
 ### `hotkey.py`
 - `FnHoldDetector` is pure logic and unit-tested. Recording starts after Fn has been held for 0.25 s. `escape()` cancels while Fn is held ("Cancelled") and returns True so the key can be dropped. Any other key or modifier cancels silently (so Fn shortcuts still work), and a release before 0.4 s of speech cancels. Stale timers are ignored by a press id.
 - `install_fn_monitor()` sets up an `NSEvent` global monitor for flags-changed and key-down events.
+- `is_type_shortcut()`: fn + right ⌘ in either order (device-dependent flag `0x10`); it spoils the hold and calls `on_type_shortcut`.
 - `install_escape_tap()` adds a `CGEventTap` on the main run loop that gives Esc to `escape()` and drops it (and its key-up) while Fn is held, so it doesn't close a dialog in the front app; it re-enables itself if macOS turns it off. If macOS refuses the tap, Esc still cancels through the monitor but also reaches the front app.
 - `accessibility_trusted()` wraps `AXIsProcessTrustedWithOptions`.
 
@@ -125,6 +136,7 @@ A Swift CLI (`rigsby-stt`) that uses `SpeechTranscriber`, `SpeechAnalyzer` and `
 A floating AppKit `NSPanel` (HUD material, non-activating, on all Spaces). Its public methods are thread-safe through `AppHelper.callAfter`.
 - `show(title, body, tone, buttons, hide_after)`, `set_title`, `hide`, `reset_position`.
 - Tone colours: listen, busy, warn, ok, error, info.
+- `prompt(...)` shows a text box. The panel can become key only while typing, and leaves the screen to give the keyboard back; any `show` ends typing first (keeping a draft), so Return can't press an approval.
 - The panel can be dragged. Its position is saved to `config_dir()/overlay.json` and kept on screen with `clamp()`. By default it sits at the right edge, vertically centred.
 - Helpers: `play(sound)` and `copy_to_clipboard(text)`.
 

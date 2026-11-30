@@ -14,6 +14,8 @@ from rigsby_core.models.task import Step
 
 # The push-to-talk key as the panels name it: "fn" on macOS; the Windows/Linux listener sets "Right Ctrl".
 HOLD_KEY = {"label": "fn"}
+# How to type instead of speaking, where the listener offers it (macOS sets "fn + right ⌘").
+TYPE_KEY = {"label": ""}
 
 APPROVAL_TIMEOUT = 180.0
 ANSWER_TIMEOUT = 180.0
@@ -53,6 +55,7 @@ class OverlayUI:
         self.hub = hub  # rigsby_client.portal.hub.Hub, to show the run in the portal
         self._answer: list[str] | None = None
         self._answered = threading.Event()
+        self.question = ""
         self.linger: float | None = None  # how long "Approved"/"Denied" stays (None: until the next update)
 
     # Buttons ----------------------------------------------------------------
@@ -128,12 +131,10 @@ class OverlayUI:
         self.log(f"  ?  {question}")
         self._answer = []
         self._answered.clear()
+        self.question = question
         if self.hub is not None:
             self.hub.set_waiting("question", question)
-        self.surface.show(
-            "Rigsby asks", f"{question}\n\nHold {HOLD_KEY['label']} and say your answer, or type it in the portal.", tone="warn",
-            buttons=[Button("Skip", lambda: self.deliver_answer("")), self.stop_button()],
-        )
+        self.show_question()
         self._wait(self._answered, ANSWER_TIMEOUT)
         if self.hub is not None:
             self.hub.set_waiting(None)
@@ -141,6 +142,17 @@ class OverlayUI:
         self._answer = None
         self.log(f"     answer: {answer!r}")
         return answer
+
+    def show_question(self) -> None:
+        """The pending question (again, e.g. after the user closed the box they were typing the answer in)."""
+        if not self.awaiting_answer:
+            return
+        how = f"Hold {HOLD_KEY['label']} and say your answer, "
+        how += f"press {TYPE_KEY['label']} to type it, or use the portal." if TYPE_KEY["label"] else "or type it in the portal."
+        self.surface.show(
+            "Rigsby asks", f"{self.question}\n\n{how}", tone="warn",
+            buttons=[Button("Skip", lambda: self.deliver_answer("")), self.stop_button()],
+        )
 
     # Voice answers --------------------------------------------------------------
 

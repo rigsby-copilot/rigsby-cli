@@ -389,3 +389,36 @@ def test_desktop_loop_runs_calls_and_timers_in_order():
     loop.call_after(lambda: 1 / 0)  # an error doesn't stop the loop
     loop.run()
     assert seen == ["now", "later"]
+
+
+# Typing (fn + right ⌘) ------------------------------------------------------------
+
+def test_type_shortcut_is_fn_and_right_command_in_either_order():
+    from rigsby_client.voice.hotkey import (COMMAND, FN_FLAG, FN_KEY_CODE, RIGHT_COMMAND_FLAG, RIGHT_COMMAND_KEY_CODE,
+                                            SHIFT, is_type_shortcut)
+
+    both = FN_FLAG | COMMAND | RIGHT_COMMAND_FLAG
+    assert is_type_shortcut(RIGHT_COMMAND_KEY_CODE, both) and is_type_shortcut(FN_KEY_CODE, both)
+    assert not is_type_shortcut(RIGHT_COMMAND_KEY_CODE, FN_FLAG)                    # released
+    assert not is_type_shortcut(55, FN_FLAG | COMMAND | 0x08)                       # left ⌘
+    assert not is_type_shortcut(RIGHT_COMMAND_KEY_CODE, COMMAND | RIGHT_COMMAND_FLAG)  # no fn
+    assert not is_type_shortcut(RIGHT_COMMAND_KEY_CODE, both | SHIFT)
+
+
+def test_question_says_how_to_type_and_can_be_shown_again(monkeypatch):
+    from rigsby_client.voice import ui as ui_module
+
+    monkeypatch.setitem(ui_module.TYPE_KEY, "label", "fn + right ⌘")
+    surface = FakeSurface()
+    ui = OverlayUI(surface, threading.Event(), log=lambda m: None)
+    ui.show_question()
+    assert surface.shown == []   # nothing asked
+    thread, result = run_in_thread(lambda: ui.ask("Which Ravi?"))
+    deadline = time.time() + 2
+    while not surface.shown and time.time() < deadline:
+        time.sleep(0.01)
+    ui.show_question()
+    assert len(surface.shown) == 2 and "Which Ravi?" in surface.shown[1]["body"] and "fn + right ⌘" in surface.shown[1]["body"]
+    ui.deliver_answer("Ravi K")
+    thread.join(2)
+    assert result["value"] == "Ravi K"

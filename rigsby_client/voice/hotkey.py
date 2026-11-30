@@ -13,8 +13,10 @@ from typing import Callable
 FN_KEY_CODE = 63
 ESCAPE_KEY_CODE = 53
 C_KEY_CODE = 8
+RIGHT_COMMAND_KEY_CODE = 54
 CONTROL, OPTION, SHIFT, COMMAND = 1 << 18, 1 << 19, 1 << 17, 1 << 20
 FN_FLAG = 1 << 23  # NSEventModifierFlagFunction
+RIGHT_COMMAND_FLAG = 0x10  # NX_DEVICERCMDKEYMASK: which of the two command keys is down
 OTHER_MODIFIERS = (1 << 17) | (1 << 18) | (1 << 19) | (1 << 20)  # shift, control, option, command
 USED_WITH_ANOTHER_KEY = "was used with another key"  # end of the cancel reason when the hold key was a modifier
 
@@ -104,8 +106,17 @@ def is_clip_shortcut(key_code: int, flags: int) -> bool:
     return key_code == C_KEY_CODE and flags & (CONTROL | OPTION) == CONTROL | OPTION and not flags & (SHIFT | COMMAND)
 
 
-def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], None] | None = None) -> object:
-    """Routes global keyboard events into the detector (and ⌃⌥C to `on_clip_shortcut`). Returns the monitor handle."""
+def is_type_shortcut(key_code: int, flags: int) -> bool:
+    """fn + right ⌘, pressed in either order and with no other modifier: type to Rigsby instead of speaking.
+    For a flags-changed event; releasing either key, or any other key changing, is not the shortcut."""
+    return (key_code in (FN_KEY_CODE, RIGHT_COMMAND_KEY_CODE) and bool(flags & FN_FLAG)
+            and bool(flags & RIGHT_COMMAND_FLAG) and not flags & (CONTROL | OPTION | SHIFT))
+
+
+def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], None] | None = None,
+                       on_type_shortcut: Callable[[], None] | None = None) -> object:
+    """Routes global keyboard events into the detector (⌃⌥C to `on_clip_shortcut`, fn + right ⌘ to
+    `on_type_shortcut`). Returns the monitor handle."""
     from AppKit import NSEvent
 
     flags_changed_mask = 1 << 12  # NSEventMaskFlagsChanged
@@ -122,7 +133,12 @@ def install_fn_monitor(detector: FnHoldDetector, on_clip_shortcut: Callable[[], 
             return
         if event.type() == flags_changed_type:
             flags = event.modifierFlags()
-            if event.keyCode() == FN_KEY_CODE:
+            if on_type_shortcut is not None and is_type_shortcut(event.keyCode(), flags):
+                if event.keyCode() == FN_KEY_CODE:
+                    detector.fn_down()
+                detector.other_input()  # this press is not push-to-talk (drops a recording that just began)
+                on_type_shortcut()
+            elif event.keyCode() == FN_KEY_CODE:
                 detector.fn_down() if flags & FN_FLAG else detector.fn_up()
             elif flags & OTHER_MODIFIERS:
                 detector.other_input()

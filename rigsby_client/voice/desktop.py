@@ -24,6 +24,7 @@ from rigsby_client.portal.hub import Hub, MirrorSurface
 from rigsby_client.portal.server import DEFAULT_PORT as PORTAL_PORT, PortalServer, RemoteBackend
 from rigsby_client.server_link import ServerLink, load_settings, remote_run
 from rigsby_client.voice import ui as ui_module
+from rigsby_client import sites
 from rigsby_client.voice.hotkey import USED_WITH_ANOTHER_KEY, FnHoldDetector
 from rigsby_client.voice.keys import (CLIP_SHORTCUT_LABEL, HOLD_KEY_LABEL, KeyRouter, install_key_listener,
                                       wayland_warning)
@@ -479,8 +480,15 @@ class DesktopListener:
 
     def _run(self, objective: str, cancel: threading.Event, spoken: bool, source: str) -> None:
         task = None
-        error = "Rigsby hit an error"
+        error, status = "Rigsby hit an error", "failed"
         try:
+            site = sites.for_listener(self.link, objective, source)
+            if site is not None:  # done here: no run
+                error, status = site.message, "completed" if site.ok else "failed"
+                print(site.message)
+                self.overlay.show("Done" if site.ok else "Couldn't do that", site.message,
+                                  tone="ok" if site.ok else "error", hide_after=6)
+                return
             task = remote_run(self.link, objective, self.ui, cancel=cancel, spoken=spoken, selected_text=None,
                               source=source, previous=self._last_recap, model=self.claude_model,
                               max_steps=self.max_steps)
@@ -506,7 +514,7 @@ class DesktopListener:
             if task is not None:
                 self.hub.run_finished(task)
             else:
-                self.hub.run_finished(None, "failed", error)
+                self.hub.run_finished(None, status, error)
 
 
 class _PortalController:

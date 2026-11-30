@@ -116,6 +116,11 @@ export interface Job {
   error: string;
   cost_usd: number;
   turns: number;
+  /** "direct": a Claude Code session you started yourself (claude_sessions.py). Absent: started by Rigsby. */
+  origin?: string;
+  title?: string;
+  prompts?: number;
+  last_prompt?: string;
 }
 
 export interface JobLaptop {

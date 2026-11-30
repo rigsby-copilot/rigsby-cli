@@ -104,12 +104,25 @@ puts it back at the right edge).
 
 Speech is transcribed on the Mac; audio never leaves it.
 
+**Typing instead (macOS).** Press **fn + right ⌘** and the panel becomes a text box: **enter** runs it,
+**shift-enter** adds a line, **esc** closes it (the shortcut again closes it too, keeping what you typed). If
+Rigsby is asking something, the same shortcut types the answer. If another panel needs the spot (an approval,
+say), it takes over without the keyboard, so Enter can never approve anything, and your text is there the next
+time. Selected text works as it does with voice.
+
 **Selected text.** Select text in any Mac app, then hold fn and say what to do with it: "send this to
 Ravi on Slack", "WhatsApp this to Mom". Rigsby reads the selection when you release fn and types it on
 the phone exactly as selected (the panel shows "With selected text: …"). The agent uses it only when
 your command refers to it. Rigsby reads the selection with the Accessibility permission it already has; in apps
 that don't expose it, it presses ⌘C and then restores your clipboard. Password fields are never read.
 Note that the selection is sent to Claude along with your command.
+
+**Sites you name.** With a site open in your browser, say or type "remember this site as grafana": Rigsby adds
+`Site: grafana is https://…` to memory.md (saying it again with another site updates it). After that "open
+grafana", "go to grafana", "where is grafana?" or just "grafana" opens it in your browser, on any of your
+laptops, without a run. "remember https://… as grafana" works too, also with `rigsby run`. Parts of a link that look like
+credentials (tokens, passwords) are left out, since memory.md goes to your other devices and to Claude on runs.
+Reading the open tab is macOS only (Chrome, Safari, Edge, Brave, Arc, Vivaldi).
 
 **Windows and Linux.** Fn never reaches the system there (the keyboard handles it), so you hold
 **Right Ctrl** instead: hold it, speak, release; **esc** while holding cancels (it also reaches the app in
@@ -265,6 +278,16 @@ job**; the laptop running it stops it, and every device shows it as cancelled. T
 phone, give Rigsby a command (spoken or typed); name the laptop in it to choose where it runs, e.g.
 "run the tests on rigsby on office mac at 2 am".
 
+**Sessions you start yourself.** The list also has the Claude Code sessions you start directly on a laptop, in
+VS Code, the terminal, the desktop app or with `claude -p`: one entry per session, *running* while Claude works
+and *done* once it has answered. Rigsby reads the files Claude Code keeps in `~/.claude/projects` (the latest 100
+sessions, so it also shows what ran while Rigsby was off), and needs no set-up in Claude Code. Your other devices
+get a session's title (or, until it has one, the start of its first prompt), folder, status and times, through
+the server; the prompts and Claude's answers show only in the portal of the laptop it ran on. Rigsby doesn't
+stop these sessions, doesn't announce their end on the phone, and leaves them out of runs for other people's room
+requests (this needs an up-to-date server). Filter the Jobs tab by *Rigsby* or *Direct*. To turn it off:
+`RIGSBY_CLAUDE_SESSIONS=0 rigsby start`.
+
 The public activity log says only that a job was handed out or ended, never its prompt.
 
 
@@ -280,7 +303,7 @@ While Rigsby runs (`rigsby start`) it also serves a local web page at **http://l
   needs you (an approval, a question, a result or an error), and the portal always shows everything.
 - **History**: every run (voice, typed, browser prompts and `rigsby run`), searchable, with each step's
   reasoning and the phone screenshots from `~/.local/share/rigsby/runs/`.
-- **Jobs**: the Claude Code jobs on every laptop of your profile that is online.
+- **Jobs**: the Claude Code jobs on every laptop of your profile that is online, and the sessions you started yourself.
   - It shows which laptops take jobs, and why the others don't.
   - It lists scheduled and running jobs, then finished ones.
   - Each job opens to its folder, who asked, its times, prompt, progress, error or result, and a **Cancel** button.

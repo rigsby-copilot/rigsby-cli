@@ -14,11 +14,16 @@ const STATUS: Record<string, string> = {
   interrupted: "Interrupted",
 };
 
+type From = "all" | "rigsby" | "direct";
+const FROM: [From, string][] = [["all", "All"], ["rigsby", "Rigsby"], ["direct", "Direct"]];
+const isDirect = (job: Job) => job.origin === "direct";
+
 /** Claude Code jobs on every laptop of your profile that is online, gathered live (the server stores none). */
 export function JobsView({ reloadKey }: { reloadKey: string }) {
   const [jobs, setJobs] = useState<Job[] | null>(null);
   const [laptops, setLaptops] = useState<JobLaptop[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [from, setFrom] = useState<From>("all");
   const [open, setOpen] = useState<string | null>(null);
 
   const load = useCallback(() => {
@@ -42,8 +47,9 @@ export function JobsView({ reloadKey }: { reloadKey: string }) {
     api.cancelJob(job.id).then(load, (e: Error) => setError(e.message));
   };
 
-  const active = (jobs ?? []).filter((j) => ACTIVE.has(j.status));
-  const finished = (jobs ?? []).filter((j) => !ACTIVE.has(j.status));
+  const shown = (jobs ?? []).filter((j) => from === "all" || isDirect(j) === (from === "direct"));
+  const active = shown.filter((j) => ACTIVE.has(j.status));
+  const finished = shown.filter((j) => !ACTIVE.has(j.status));
 
   return (
     <div className="jobs">
@@ -52,11 +58,17 @@ export function JobsView({ reloadKey }: { reloadKey: string }) {
           <div>
             <h2>Claude Code jobs</h2>
             <p className="muted">
-              Coding work Rigsby handed to your laptops, on every laptop of your profile that is online. Ask for it
-              by voice or with <code>rigsby job</code>; the project's folder comes from your memory.
+              All Claude Code work on your laptops: jobs Rigsby handed over (ask, or use <code>rigsby job</code>) and
+              sessions you started yourself in VS Code, the terminal or the desktop app. What was said in a session
+              shows only on the laptop it ran on.
             </p>
           </div>
           <button onClick={load}>Refresh</button>
+        </div>
+        <div className="job-filter" role="group" aria-label="Who started it">
+          {FROM.map(([key, label]) => (
+            <button key={key} aria-pressed={from === key} onClick={() => setFrom(key)}>{label}</button>
+          ))}
         </div>
         <div className="laptops">
           {laptops.map((lap) => (
@@ -127,8 +139,9 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
     <div className={`job ${open ? "open" : ""}`}>
       <button className="job-head" onClick={toggle} aria-expanded={open}>
         <span className={`status-dot status-${job.status}`} aria-hidden />
-        <span className="job-prompt">{job.prompt}</span>
+        <span className="job-prompt">{(isDirect(job) && job.title) || job.prompt}</span>
         <span className="job-meta muted">
+          <span className="tag">{isDirect(job) ? "Direct" : "Rigsby"}</span>{" "}
           {STATUS[job.status] ?? job.status} {when(job)} · {job.laptop_name}
         </span>
       </button>
@@ -145,12 +158,13 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
             )}
             {job.turns > 0 && (<><dt>Cost</dt><dd>{job.turns} turns, ${job.cost_usd.toFixed(2)}</dd></>)}
           </dl>
-          <h4>Prompt</h4>
+          <h4>{job.last_prompt ? "First prompt" : "Prompt"}</h4>
           <pre>{job.prompt}</pre>
+          {job.last_prompt && (<><h4>Latest of {job.prompts} prompts</h4><pre>{job.last_prompt}</pre></>)}
           {job.status === "running" && job.progress && (<><h4>Now</h4><p>{job.progress}</p></>)}
           {job.error && (<><h4>Error</h4><p className="error-text">{job.error}</p></>)}
           {job.result && (<><h4>Result</h4><pre>{job.result}</pre></>)}
-          {ACTIVE.has(job.status) && (
+          {ACTIVE.has(job.status) && !isDirect(job) && (
             <div className="row">
               <button className="danger" onClick={cancel}>Cancel job</button>
             </div>
