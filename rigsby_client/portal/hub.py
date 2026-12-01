@@ -190,6 +190,20 @@ class Hub:
 # Panels that only report progress. After the user clicks Hide these stay off screen;
 # anything else (an approval, a question, a result, an error, listening) brings the panel back.
 QUIET_TONES = {"busy"}
+MIN_ERROR_SECONDS = 12.0   # long enough to read an error and click Copy error
+
+
+def copy_text(text: str) -> None:
+    """Onto this laptop's clipboard, whichever screen the button was clicked on."""
+    from rigsby_client import clipboard
+
+    def work() -> None:
+        try:
+            clipboard.write(text)
+        except Exception as e:  # noqa: BLE001 - no clipboard tool, or it failed
+            print(f"! Couldn't copy: {e}", flush=True)
+
+    threading.Thread(target=work, daemon=True, name="rigsby-copy").start()
 
 
 class MirrorSurface:
@@ -218,8 +232,13 @@ class MirrorSurface:
         return not self.user_hidden
 
     def show(self, title: str, body: str = "", *, tone: str = "info",
-             buttons: list[Button] | None = None, hide_after: float | None = None) -> None:
+             buttons: list[Button] | None = None, hide_after: float | None = None, copy: str | None = None) -> None:
+        """Every error gets a Copy error button: it copies `copy`, else the title and body."""
         buttons = list(buttons or [])
+        if tone == "error":
+            text = copy or (f"{title}: {body}" if body else title)
+            buttons.insert(0, Button("Copy error", lambda: copy_text(text)))
+            hide_after = max(hide_after, MIN_ERROR_SECONDS) if hide_after else hide_after
         with self._lock:
             self._token += 1
             token = self._token

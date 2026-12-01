@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type MemoryConflict } from "./api";
+import { StatusText, type Status } from "./errors";
 
 const MARKERS = /^(<<<<<<<|\|\|\|\|\|\|\||=======|>>>>>>>)/m;
 
@@ -27,7 +28,7 @@ export function ConflictResolver({
 }) {
   const [conflict, setConflict] = useState<MemoryConflict | null>(null);
   const [text, setText] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>(null);
 
   useEffect(() => {
     load().then(
@@ -35,14 +36,14 @@ export function ConflictResolver({
         setConflict(c);
         setText(c.merged);
       },
-      (e: Error) => setStatus(e.message),
+      (e: Error) => setStatus(e),
     );
   }, [load]);
 
   const markers = MARKERS.test(text);
   const resolve = () => {
     setStatus("Saving…");
-    save(text).then(onResolved, (e: Error) => setStatus(`Not saved: ${e.message}`));
+    save(text).then(onResolved, (e: Error) => setStatus(new Error(`Not saved: ${e.message}`)));
   };
 
   return (
@@ -76,7 +77,7 @@ export function ConflictResolver({
       />
       <div className="memory-foot">
         <span className="muted">
-          {status ??
+          {(status instanceof Error ? <StatusText status={status} /> : status) ??
             (markers
               ? "Remove the <<<<<<< ||||||| ======= >>>>>>> marker lines, keeping the notes you want."
               : "Ready to save.")}
@@ -101,7 +102,7 @@ export function MemoryView() {
   const [saved, setSaved] = useState<string | null>(null);
   const [text, setText] = useState("");
   const [path, setPath] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>(null);
   const [note, setNote] = useState("");
   const [conflict, setConflict] = useState(false);
 
@@ -113,7 +114,7 @@ export function MemoryView() {
         setPath(m.path);
         setConflict(Boolean(m.conflict));
       },
-      (e: Error) => setStatus(e.message),
+      (e: Error) => setStatus(e),
     );
   }, []);
   useEffect(load, [load]);
@@ -147,7 +148,7 @@ export function MemoryView() {
           setStatus("Saved and shared with your other devices. Rigsby uses it from the next step.");
           window.setTimeout(() => setStatus(null), 2500);
         },
-        (e: Error) => setStatus(`Not saved: ${e.message} Copy your edits, then press Discard to load the latest.`),
+        (e: Error) => setStatus(new Error(`Not saved: ${e.message} Copy your edits, then press Discard to load the latest.`)),
       );
     },
     [],
@@ -180,7 +181,7 @@ export function MemoryView() {
       const base = m.text && !m.text.endsWith("\n") ? m.text + "\n" : m.text;
       save(`${base}- ${clean}\n`, m.text);
       setNote("");
-    }, (e: Error) => setStatus(e.message));
+    }, (e: Error) => setStatus(e));
   };
 
   const count = text.split("\n").filter((l) => /^- \S/.test(l)).length;
@@ -239,8 +240,9 @@ export function MemoryView() {
         <div className="memory-foot">
           <span className="muted">
             {path}
-            {status ? ` · ${status}` : dirty ? " · Unsaved changes" : ""}
+            {typeof status === "string" ? ` · ${status}` : dirty ? " · Unsaved changes" : ""}
           </span>
+          {status instanceof Error && <StatusText status={status} />}
           <div className="row">
             <button disabled={!dirty} onClick={() => { setStatus(null); load(); }}>
               Discard

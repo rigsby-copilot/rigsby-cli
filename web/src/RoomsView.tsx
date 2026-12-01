@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { api, type Room, type RoomMessage } from "./api";
 import { timeAgo } from "./hooks";
 import { ConflictResolver } from "./MemoryView";
+import { ErrorText, StatusText, type Status } from "./errors";
 
 const POLL_MS = 5_000;
 
@@ -18,7 +19,7 @@ function NewRoom({ onDone }: { onDone: (room: string) => void }) {
   const [passkey, setPasskey] = useState("");
   const [hours, setHours] = useState("");
   const [responsibilities, setResponsibilities] = useState("");
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>(null);
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
@@ -36,7 +37,7 @@ function NewRoom({ onDone }: { onDone: (room: string) => void }) {
       mode === "join"
         ? api.joinRoom(id, passkey, responsibilities)
         : api.createRoom(id, passkey, Number(hours) || 0, responsibilities);
-    call.then(done, (err: Error) => setStatus(err.message));
+    call.then(done, (err: Error) => setStatus(err));
   };
 
   return (
@@ -86,7 +87,7 @@ function NewRoom({ onDone }: { onDone: (room: string) => void }) {
           <button className="primary" type="submit" disabled={!room.trim() || passkey.length < 8}>
             {mode === "join" ? "Join" : "Create"}
           </button>
-          {status && <span className="muted">{status}</span>}
+          <StatusText status={status} />
         </div>
       </form>
     </section>
@@ -98,7 +99,7 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
   const [text, setText] = useState("");
   const [to, setTo] = useState("");
   const [asking, setAsking] = useState(false);
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>(null);
   const others = room.members.filter((m) => !m.left_at && m.email !== room.you);
   const nameOf = (email: string) =>
     email === room.you ? "you" : room.members.find((m) => m.email === email)?.name || email;
@@ -107,7 +108,7 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
   for (const m of room.messages) if (m.kind === "reply" && m.re) replies.set(m.re, m);
   const decline = (id: string) =>
     api.replyRequest(id, "declined", window.prompt("Why? (optional)") ?? "").then(onSent, (e: Error) =>
-      setStatus(e.message),
+      setStatus(e),
     );
   const line = (m: RoomMessage) => {
     const reply = m.kind === "request" ? replies.get(m.id) : undefined;
@@ -152,7 +153,7 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
         setStatus(null);
         onSent();
       },
-      (err: Error) => setStatus(`Not sent: ${err.message}`),
+      (err: Error) => setStatus(new Error(`Not sent: ${err.message}`)),
     );
   };
   return (
@@ -193,7 +194,7 @@ function Messages({ room, onSent }: { room: Room; onSent: () => void }) {
           </button>
         </form>
       )}
-      {status && <p className="muted">{status}</p>}
+      <StatusText status={status} />
     </>
   );
 }
@@ -204,7 +205,7 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
   const [text, setText] = useState(room.collaboration);
   const me = room.members.find((m) => m.email === room.you);
   const [mine, setMine] = useState(me?.responsibilities ?? "");
-  const [status, setStatus] = useState<string | null>(null);
+  const [status, setStatus] = useState<Status>(null);
   const dirty = text !== saved;
 
   // Follow changes from the other members while not editing.
@@ -236,7 +237,7 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
         setStatus("Saved and shared with the room.");
         onChanged();
       },
-      (e: Error) => setStatus(`Not saved: ${e.message}`),
+      (e: Error) => setStatus(new Error(`Not saved: ${e.message}`)),
     );
   };
 
@@ -257,7 +258,7 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
           <button
             onClick={() =>
               window.confirm(`Leave ${room.room}? You can join again with its ID and passkey.`) &&
-              api.leaveRoom(room.room).then(onLeft, (e: Error) => setStatus(e.message))
+              api.leaveRoom(room.room).then(onLeft, (e: Error) => setStatus(e))
             }
           >
             Leave
@@ -299,7 +300,7 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
           className="row add-note"
           onSubmit={(e) => {
             e.preventDefault();
-            api.setResponsibilities(room.room, mine).then(onChanged, (err: Error) => setStatus(err.message));
+            api.setResponsibilities(room.room, mine).then(onChanged, (err: Error) => setStatus(err));
           }}
         >
           <input
@@ -329,7 +330,7 @@ function RoomDetail({ room, onChanged, onLeft }: { room: Room; onChanged: () => 
         readOnly={!room.active}
       />
       <div className="memory-foot">
-        <span className="muted">{status ?? (dirty ? "Unsaved changes" : "")}</span>
+        <span className="muted">{(status instanceof Error ? <StatusText status={status} /> : status) ?? (dirty ? "Unsaved changes" : "")}</span>
         {room.active && (
           <div className="row">
             <button disabled={!dirty} onClick={() => setText(saved)}>
@@ -372,7 +373,7 @@ export function RoomsView({ selected, onSelect }: { selected: string | null; onS
     <div className="rooms">
       <aside className="card room-list">
         <h2>Rooms</h2>
-        {error && <p className="error-text">{error}</p>}
+        {error && <ErrorText text={error} />}
         <h3>Current</h3>
         {rooms && rooms.current.length === 0 && <p className="muted">Not in any room yet.</p>}
         {rooms?.current.map((r) => (

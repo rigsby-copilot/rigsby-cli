@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { api, type LiveState } from "./api";
+import { alertError } from "./errors";
 import { Transcript } from "./Transcript";
 
 export function NowView({ state }: { state: LiveState | null }) {
@@ -147,8 +148,4 @@ function Composer({ disabled, phase }: { disabled: boolean; phase?: string }) {
       </button>
     </form>
   );
-}
-
-export function alertError(e: unknown): void {
-  window.alert(e instanceof Error ? e.message : String(e));
 }

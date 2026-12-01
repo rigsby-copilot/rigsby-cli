@@ -50,6 +50,47 @@ def test_panel_is_mirrored_and_buttons_work_from_the_portal():
     assert not hub.press(panel["buttons"][0]["id"])  # stale buttons do nothing
 
 
+def test_every_error_can_be_copied(monkeypatch):
+    from rigsby_client import clipboard
+
+    copied, done = [], threading.Event()
+    monkeypatch.setattr(clipboard, "write", lambda text: (copied.append(text), done.set()))
+    hub, overlay = Hub(), FakeOverlay()
+    surface = MirrorSurface(overlay, hub)
+
+    def press_copy():
+        done.clear()
+        button = hub.snapshot()[1]["panel"]["buttons"][0]
+        assert button["label"] == "Copy error" and hub.press(button["id"]) and done.wait(5)
+        return copied[-1]
+
+    surface.show("Clipboard", "It's empty", tone="error", hide_after=3)
+    assert press_copy() == "Clipboard: It's empty"
+    assert surface._last[4] - surface.clock() > 10                 # time to click it
+    surface.show("Microphone unavailable", "", tone="error")
+    assert press_copy() == "Microphone unavailable"
+    surface.show("Rigsby hit an error", "cut sho", tone="error", copy="ValueError: cut short", buttons=[Button("Dismiss", surface.hide)])
+    assert press_copy() == "ValueError: cut short"
+    assert [b["label"] for b in hub.snapshot()[1]["panel"]["buttons"]] == ["Copy error", "Dismiss"]
+    surface.show("Done", "ok", tone="ok")
+    assert hub.snapshot()[1]["panel"]["buttons"] == []
+
+
+def test_a_failed_copy_does_not_break_the_panel(monkeypatch, capsys):
+    from rigsby_client import clipboard
+    from rigsby_client.portal import hub as hub_module
+
+    def fail(_text):
+        raise clipboard.ClipboardUnavailable("No clipboard tool found")
+
+    monkeypatch.setattr(clipboard, "write", fail)
+    hub_module.copy_text("x")
+    for t in threading.enumerate():
+        if t.name == "rigsby-copy":
+            t.join(5)
+    assert "Couldn't copy: No clipboard tool found" in capsys.readouterr().out
+
+
 def test_overlay_still_shows_while_portal_focused():
     clock = Clock()
     hub, overlay = Hub(clock=clock), FakeOverlay()
