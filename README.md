@@ -9,6 +9,34 @@ people's Rigsbys in shared rooms.
 This package is the laptop app: the `rigsby` command, push-to-talk voice (macOS), the local portal and
 rooms. It needs a Rigsby server (`pip install rigsby-server`).
 
+## How Rigsby differs from Claude Code
+
+[Claude Code](https://claude.com/claude-code) is a coding agent that works in your files and terminal. Rigsby
+is a personal assistant that acts across your phone, laptops and services, and it uses Claude Code underneath.
+
+| | Claude Code | Rigsby |
+|---|---|---|
+| **Main job** | Software work: read, edit, run and debug code | Everyday tasks across your devices |
+| **Acts on** | Files, shell and git, plus what you connect to it | Your Android phone's screen, Slack, GitHub Actions, Atlas routes, and Claude Code jobs |
+| **You use it from** | Terminal, IDE, desktop, web | `rigsby run`, push-to-talk (macOS), the portal, the phone app, Slack |
+| **Agent loop** | Usually runs on your machine | Runs on a Rigsby server that your devices connect to |
+| **How it acts** | Claude calls tools directly | Claude picks the next action; Rigsby checks it and carries it out |
+| **Safety** | Permission modes, rules, hooks, sandboxing | Approval for sensitive steps, with checks that don't rely on the model, and no typing into password fields |
+| **Memory** | `CLAUDE.md` and memory files | Your notes, in a git repository synced across your devices |
+| **Other people** | Mainly one person's session | Shared rooms, where a request from someone else runs only if you accept it |
+
+Rigsby uses Claude Code in two ways:
+
+- **To decide the next step.** The server asks `claude -p` for each action, with its tools turned off, so it can
+  only answer.
+- **To do coding work.** A request like "write tests for the payments service at 9 pm" becomes a Claude Code
+  job on one of your laptops, now, later or on a schedule. By default it may edit files, and most shell commands
+  are denied because nobody is watching. See
+  [Claude Code jobs](https://github.com/rigsby-copilot/rigsby-cli/blob/main/docs/guide.md#claude-code-jobs).
+
+Use Claude Code for interactive coding, where you want to see diffs and steer. Use Rigsby for tasks that involve
+your phone or messages, for voice, or to start coding work when you're away from your laptop.
+
 ## Before you install: what Rigsby can do, and who sees your data
 
 - **It acts for you.** Depending on what you set up, Rigsby taps and types on your phone, sends Slack
