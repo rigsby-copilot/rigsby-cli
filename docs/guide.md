@@ -516,6 +516,7 @@ the portal. A rule starts with **if**, **when** or **whenever**, names the sites
 
 - `example.com` also matches its subdomains; `*.example.com` matches only subdomains.
 - `example.com/login` matches that page and those under it; `localhost:3000` needs that port.
+- `*` in a path stands for anything, slashes too: `github.com/*/settings/access` is that page of any repository.
 - One prompt per visit: again after you leave the site and come back. It never interrupts a running task.
 
 The panel shows what you wrote, with **Not now** and **Yes**. **Yes** runs it as a command that names the

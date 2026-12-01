@@ -30,7 +30,8 @@ _SITE = re.compile(
 
 @dataclass(frozen=True)
 class Site:
-    """A host with its subdomains ("*.host": only its subdomains), optionally a port and the start of a path."""
+    """A host with its subdomains ("*.host": only its subdomains), optionally a port and the start of a path,
+    where * stands for anything, slashes too ("github.com/*/settings/access": of any owner/repo)."""
     host: str
     path: str = ""
     port: int | None = None
@@ -42,7 +43,22 @@ class Site:
             return False
         if self.port is not None and port != self.port:
             return False
-        return not self.path or path == self.path or path.startswith(self.path + "/")
+        return not self.path or _path_matches(self.path, path)
+
+
+def _path_matches(pattern: str, path: str) -> bool:
+    """Each * takes as little as fits, at least one character, left to right: no address can make this slow."""
+    path += "/"   # so that the end of the address counts as the end of a path segment
+    first, *rest = (re.sub(r"\*+", "*", pattern) + "/").split("*")
+    if not path.startswith(first):
+        return False
+    at = len(first)
+    for part in rest:
+        found = path.find(part, at + 1)
+        if found < 0:
+            return False
+        at = found + len(part)
+    return True
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,6 @@
 [project]
 name = "rigsby"
-version = "0.3.6"
+version = "0.3.7"
 description = "Rigsby, your laptop and phone co-pilot: the `rigsby` command, voice, portal and rooms (talks to a Rigsby server)"
 readme = "README.md"
 license = "AGPL-3.0-or-later"

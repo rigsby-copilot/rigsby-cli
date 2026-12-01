@@ -76,6 +76,32 @@ def test_paths_and_ports():
     assert not matches(note, "http://localhost:4000/mfa")
 
 
+ACCESS = "If the site opened is https://github.com/*/settings/access, then prompt to open Microsoft Authenticator"
+
+
+@pytest.mark.parametrize("url,expected", [
+    ("https://github.com/rigsby-copilot/rigsby-cli/settings/access", True),
+    ("https://github.com/rigsby-copilot/rigsby-cli/settings/access/new?x=1", True),
+    ("https://github.com/rigsby-copilot/rigsby-cli/settings/access?query=a#b", True),
+    ("https://github.com/rigsby-copilot/rigsby-cli/settings", False),
+    ("https://github.com/rigsby-copilot/rigsby-cli/settings/accessx", False),
+    ("https://github.com/settings/access", False),             # * is at least one character
+    ("https://github.com/a/b?next=/c/settings/access", False),  # only the path counts
+    ("https://evil.com/github.com/a/b/settings/access", False),
+])
+def test_wildcards_in_a_path(url, expected):
+    assert matches(ACCESS, url) is expected
+
+
+def test_several_wildcards_and_special_characters():
+    note = "If the site is x.com/a.b/*/c/*/d, prompt to open Okta"
+    assert matches(note, "https://x.com/a.b/1/c/2/3/d") and matches(note, "https://x.com/a.b/1/c/c/d/d")
+    assert not matches(note, "https://x.com/aXb/1/c/2/d") and not matches(note, "https://x.com/a.b/1/c/d")
+    assert matches("If the site is github.com/settings/*, prompt to open Okta", "https://github.com/settings/keys")
+    slow = "If the site is x.com/*a*a*a*a*a*b, prompt to open Okta"
+    assert not matches(slow, "https://x.com/" + "a" * 20_000)
+
+
 def test_one_offer_per_visit():
     m = RuleMatcher([parse_rule(AWS)])
     login = "https://signin.aws.amazon.com/signin"
