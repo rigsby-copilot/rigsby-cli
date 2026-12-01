@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from rigsby_core.models.job import FINISHED, QUEUED, RUNNING, parse_when, summary  # noqa: F401 (parse_when re-exported)
+from rigsby_core.models.job import FINISHED, QUEUED, RUNNING, parse_repeat, parse_when, summary  # noqa: F401 (re-exported)
 
 WAIT_POLL = 3.0
 
@@ -61,7 +61,11 @@ def ran_on(job: dict[str, Any]) -> str:
 
 def job_line(job: dict[str, Any]) -> str:
     by = f"from {job.get('created_by')}" if job.get("created_by") else ""
-    return f"{job['id']}  {status_text(job):<18} {ran_on(job):<14} {by:<16} {summary(job, 48)}"
+    return f"{job['id']}  {status_text(job):<18} {ran_on(job):<14} {by:<16} {repeats(job)}{summary(job, 48)}"
+
+
+def repeats(job: dict[str, Any]) -> str:
+    return f"[{job['repeat']}] " if job.get("repeat") and job.get("status") not in FINISHED else ""
 
 
 def print_list(listing: dict[str, Any]) -> None:
@@ -85,6 +89,10 @@ def print_job(job: dict[str, Any]) -> None:
     print(f"  Folder:  {job.get('folder')}")
     if job.get("run_at"):
         print(f"  Runs at: {when(job['run_at'])}")
+    if job.get("repeat"):
+        print(f"  Repeats: {job['repeat']}")
+    if job.get("past_hours"):
+        print(f"  Given:   the jobs of the {job['past_hours']:g} hours before it starts")
     print(f"  Prompt:  {job.get('prompt')}")
     if job.get("progress") and job.get("status") == RUNNING:
         print(f"  Now:     {job['progress']}")

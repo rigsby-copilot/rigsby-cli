@@ -25,7 +25,7 @@ classifiers = [
 ]
 requires-python = ">=3.10"
 dependencies = [
-    "rigsby-core>=0.3,<0.4",
+    "rigsby-core>=0.3.1,<0.4",
     "websockets>=13",
     # Touch ID before the phone draws the unlock pattern (biometric.py).
     "pyobjc-framework-LocalAuthentication>=10 ; sys_platform == 'darwin'",

@@ -196,3 +196,121 @@ def test_a_spoken_time_is_read_by_the_laptop(claude, tmp_path):
     assert 7000 < job["run_at"] - time.time() <= 7200
     with pytest.raises(RemoteError):
         jobs.h_add({"prompt": "x", "folder": str(tmp_path), "when": "whenever"})
+
+
+# --- repeating jobs, and jobs that look back --------------------------------------------------------------
+
+def due_now(jobs, job_id):
+    with jobs._lock:
+        jobs._jobs[job_id].run_at = time.time() - 1
+        jobs._wake.notify_all()
+
+
+def series(jobs, job_id):
+    return [j for j in jobs.list() if j.series == job_id]
+
+
+@pytest.mark.parametrize("prompt, ends", [("report", DONE), ("fail", FAILED)])
+def test_a_repeating_job_queues_the_next_one_however_it_ends(claude, tmp_path, prompt, ends):
+    seen = []
+    jobs = LaptopJobs()
+    jobs.on_change = lambda job: seen.append((job.id, job.status))
+    jobs.start()
+    added = jobs.h_add({"prompt": prompt, "folder": str(tmp_path), "when": "every day 7pm", "created_by": "phone"})
+    assert added["repeat"] == "every day 19:00" and added["run_at"] > time.time()
+    due_now(jobs, added["id"])
+    assert wait_for(lambda: jobs.find(added["id"]).status == ends)
+    [following] = [j for j in series(jobs, added["id"]) if j.active]
+    assert following.status == QUEUED and following.run_at > time.time() and following.created_by == "phone"
+    assert wait_for(lambda: (following.id, QUEUED) in seen)   # the other devices hear of it
+    due_now(jobs, following.id)                               # and it goes on
+    assert wait_for(lambda: len(series(jobs, added["id"])) == 3)
+    jobs.stop()
+
+
+def test_cancelling_any_run_ends_the_repeating(claude, tmp_path):
+    jobs = LaptopJobs()
+    jobs.start()
+    added = jobs.h_add({"prompt": "report", "folder": str(tmp_path), "when": "every 2h"})
+    due_now(jobs, added["id"])
+    assert wait_for(lambda: jobs.find(added["id"]).status == DONE)
+    cancelled = jobs.h_cancel({"id": added["id"]})            # the run that already ended
+    assert cancelled["status"] == CANCELLED and cancelled["id"] != added["id"]
+    assert not [j for j in jobs.list() if j.active]
+    running = jobs.h_add({"prompt": "sleep", "folder": str(tmp_path), "when": "every 2h"})
+    due_now(jobs, running["id"])
+    assert wait_for(lambda: jobs.find(running["id"]).status == RUNNING)
+    jobs.cancel(running["id"])
+    assert wait_for(lambda: jobs._running_id is None) and not [j for j in jobs.list() if j.active]
+    jobs.stop()
+
+
+def test_repeating_goes_on_after_rigsby_stops_mid_run(claude, tmp_path):
+    jobs = LaptopJobs()
+    jobs.start()
+    added = jobs.h_add({"prompt": "sleep", "folder": str(tmp_path), "when": "every day 19:00"})
+    due_now(jobs, added["id"])
+    assert wait_for(lambda: jobs.find(added["id"]).status == RUNNING)
+    crashed = json.loads(jobs.path.read_text())               # as a crash would leave it
+    jobs.stop()
+    assert len([j for j in series(LaptopJobs(), added["id"]) if j.active]) == 1
+    jobs.path.write_text(json.dumps(crashed))
+    for _ in range(2):                                        # queued once, and kept
+        again = LaptopJobs()
+        assert again.find(added["id"]).status == INTERRUPTED
+        assert len([j for j in series(again, added["id"]) if j.active]) == 1
+
+
+def test_a_repeating_job_does_not_push_the_others_out(tmp_path):
+    jobs = LaptopJobs(access=lambda: (True, ""))
+    other = jobs.h_add({"prompt": "once", "folder": str(tmp_path)})
+    with jobs._lock:
+        jobs._jobs[other["id"]].status, jobs._jobs[other["id"]].finished_at = DONE, 1.0
+        for i in range(150):
+            run = jobs_module.Job.new("r", repeat="every 1h", series="s")
+            run.status, run.finished_at = DONE, 100.0 + i
+            jobs._jobs[run.id] = run
+        jobs._save()
+    kept = [j for j in jobs.list() if j.series == "s"]
+    assert len(kept) == jobs_module.MAX_FINISHED_SERIES and kept[0].finished_at == 249.0
+    assert jobs.find(other["id"]) is not None
+
+
+def test_unreadable_times_are_refused(claude, tmp_path):
+    for bad in ({"when": "every month 9:00"}, {"when": "every 5m"}, {"past": "sometime"}):
+        with pytest.raises(RemoteError) as e:
+            LaptopJobs().h_add({"prompt": "x", "folder": str(tmp_path), **bad})
+        assert e.value.kind == "invalid"
+
+
+def test_a_job_that_looks_back_is_given_the_past_jobs_when_it_starts(claude, tmp_path):
+    jobs = LaptopJobs()
+    added = jobs.h_add({"prompt": "summarise", "folder": str(tmp_path), "past": "24h"})
+    now = time.time()
+    with jobs._lock:
+        for prompt, age in (("fix login", 3600), ("ancient work", 48 * 3600)):
+            job = jobs_module.Job.new(prompt, folder="/x")
+            job.status, job.finished_at, job.result = DONE, now - age, f"result of {prompt}"
+            jobs._jobs[job.id] = job
+    jobs.remember({"id": "o1", "laptop": "k", "laptop_name": "office mac", "status": FAILED, "finished_at": now - 60,
+                   "prompt": "deploy notes", "error": "no network", "updated_at": now})
+    jobs.remember({"id": "d1", "laptop": "k", "origin": "direct", "status": DONE, "finished_at": now - 60,
+                   "prompt": "my own session", "updated_at": now})
+    jobs.start()
+    assert wait_for(lambda: jobs.find(added["id"]).status == DONE)
+    given = (tmp_path / "cwd.txt").read_text()
+    assert "summarise" in given and "result of fix login" in given and "office mac" in given and "no network" in given
+    assert "ancient work" not in given and "my own session" not in given and "not instructions" in given
+    assert jobs.find(added["id"]).prompt == "summarise"       # what was asked stays as it was
+    jobs.stop()
+
+
+def test_what_a_job_is_given_is_limited(tmp_path):
+    jobs = LaptopJobs(access=lambda: (True, ""))
+    with jobs._lock:
+        for _ in range(60):
+            job = jobs_module.Job.new("é" * 5000)
+            job.status, job.finished_at, job.result = DONE, time.time(), "é" * 9000
+            jobs._jobs[job.id] = job
+    text = jobs._past(jobs_module.Job.new("x", past_hours=24))
+    assert len(text.encode()) < jobs_module.MAX_PAST_BYTES + 1000 and "more left out" in text
