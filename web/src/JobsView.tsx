@@ -142,7 +142,7 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
         <span className="job-prompt">{(isDirect(job) && job.title) || job.prompt}</span>
         <span className="job-meta muted">
           <span className="tag">{isDirect(job) ? "Direct" : "Rigsby"}</span>{" "}
-          {STATUS[job.status] ?? job.status} {when(job)} · {job.laptop_name}
+          {STATUS[job.status] ?? job.status} {when(job)}{job.repeat && ACTIVE.has(job.status) ? ` · ${job.repeat}` : ""} · {job.laptop_name}
         </span>
       </button>
       {job.status === "running" && job.progress && !open && <p className="job-progress muted">{job.progress}</p>}
@@ -153,6 +153,8 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
             <dt>Folder</dt><dd><code>{job.folder}</code></dd>
             <dt>From</dt><dd>{job.created_by || "?"}, {clockTime(job.created_at)}</dd>
             {job.run_at > 0 && (<><dt>Runs at</dt><dd>{clockTime(job.run_at)}</dd></>)}
+            {job.repeat && (<><dt>Repeats</dt><dd>{job.repeat}</dd></>)}
+            {!!job.past_hours && (<><dt>Given</dt><dd>the jobs of the {job.past_hours} hours before it starts</dd></>)}
             {job.started_at > 0 && (
               <><dt>Ran</dt><dd>{clockTime(job.started_at)}{job.finished_at ? `, took ${duration(job.started_at, job.finished_at)}` : ""}</dd></>
             )}
@@ -166,7 +168,7 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
           {job.result && (<><h4>Result</h4><pre>{job.result}</pre></>)}
           {ACTIVE.has(job.status) && !isDirect(job) && (
             <div className="row">
-              <button className="danger" onClick={cancel}>Cancel job</button>
+              <button className="danger" onClick={cancel}>{job.repeat ? "Cancel job and stop repeating" : "Cancel job"}</button>
             </div>
           )}
         </div>

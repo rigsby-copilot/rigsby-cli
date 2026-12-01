@@ -264,6 +264,17 @@ least busy laptop with Claude Code, and refuses the job if none is online. That 
 - runs one job at a time, as `claude -p … --permission-mode acceptEdits` in the job's folder;
 - reports each change to your other devices, and the phone says when a job ends.
 
+**Repeating jobs.** Say how often: "every day at 7 pm, run the tests on rigsby", or `--every "day 19:00"`. These work:
+`every day 19:00`, `every weekday 9:00, 18:00`, `every mon, thu 10:00`, `every 2h` (15 minutes at the least; the first run
+is one interval from now). When a run ends, even by failing, the laptop queues the next. Runs missed while the laptop was
+off don't pile up: one runs when Rigsby is back, then it's the usual times again. A run cut short by Rigsby stopping isn't
+retried. Cancelling any run ends the repeating. The laptop keeps the last 30 runs of each repeating job.
+
+**Past jobs.** Ask about them ("what did last night's job change?", "which jobs failed this week?"), or give them to a
+new job: "every day at 7 pm, summarise what the jobs did today", or `--past 24h` (`7d`, `all`). The job gets, when it
+starts, what was asked and what came out of the jobs that ended since (up to about 40 KB, newest first), from every
+laptop, but nothing from Claude Code sessions you started yourself. Someone else's room request can't use either.
+
 The job list is shared across your profile's devices. Every laptop keeps a copy of the jobs on your
 other laptops and catches up on what it missed when it reconnects, so the whole list shows everywhere.
 That includes jobs on a laptop that is offline, which show their last known status and are marked
@@ -275,7 +286,7 @@ changes the permission mode.
 
 You can also manage jobs directly on a laptop:
 
-- `rigsby job "prompt" --dir ~/code/app [--laptop NAME] [--at 18:30] [--wait]` hands one over.
+- `rigsby job "prompt" --dir ~/code/app [--laptop NAME] [--at 18:30 | --every "day 19:00"] [--past 24h] [--wait]` hands one over.
 - `rigsby jobs` lists every job (with where it runs and who triggered it), and says which laptops take jobs.
 - `rigsby jobs show ID` and `rigsby jobs cancel ID` follow or cancel one.
 - Saying "how is my job going?" or "cancel that job" works too.

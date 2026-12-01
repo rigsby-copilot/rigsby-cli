@@ -370,14 +370,24 @@ def cmd_job(args: argparse.Namespace) -> int:
         print('What should Claude Code do? rigsby job "fix the failing test" [--dir ~/project] [--at 18:30]')
         return 1
     try:
-        run_at = jobs_cli.parse_when(args.at) if args.at else 0.0
+        said = args.at or ""
+        if args.every:
+            said = args.every if jobs_cli.parse_repeat(args.every) else f"every {args.every}"
+        # How often it repeats is read by the laptop that runs it; a time is this laptop's.
+        repeat = said if said and jobs_cli.parse_repeat(said) else ""
+        run_at = jobs_cli.parse_when(said) if said and not repeat else 0.0
     except ValueError as e:
         print(e)
         return 1
     link = _link()
     try:
         job = link.request("jobs.create", {"prompt": prompt, "laptop": args.laptop or "",
-                                           "folder": jobs_cli.folder_arg(args.dir), "run_at": run_at}, timeout=90)
+                                           "folder": jobs_cli.folder_arg(args.dir), "run_at": run_at,
+                                           "when": repeat, "past": args.past or ""}, timeout=90)
+        if args.past and not job.get("past_hours"):   # an older server dropped it
+            link.request("jobs.cancel", {"id": job["id"]}, timeout=60)
+            print("The Rigsby server is too old to give a job your past jobs, so the job was cancelled. Update the server.")
+            return 1
         print(f"Job {job['id']} is on {job['laptop_name']} ({jobs_cli.status_text(job)}) in {job['folder']}.")
         if not args.wait:
             print(f"Follow it: rigsby jobs show {job['id']}")
@@ -399,7 +409,8 @@ def cmd_jobs(args: argparse.Namespace) -> int:
     try:
         if args.action == "cancel":
             job = link.request("jobs.cancel", {"id": args.id}, timeout=60)
-            print(f"Job {job['id']} on {job['laptop_name']}: {job['status']}.")
+            print(f"Job {job['id']} on {job['laptop_name']}: {job['status']}."
+                  + (" It won't repeat any more." if job.get("repeat") and job.get("status") == "cancelled" else ""))
             return 0
         if args.action == "show":
             job = jobs_cli.find(link, args.id)
@@ -885,7 +896,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("prompt", nargs="*", help="what Claude Code should do (or pipe it in)")
     p.add_argument("--laptop", help="the laptop to run it on, by name (default: any with Claude Code, least busy)")
     p.add_argument("--dir", help="the folder to run it in, on that laptop (default: its home folder)")
-    p.add_argument("--at", help="when: 18:30, 'in 2h', '2026-11-29 09:00' (default: now)")
+    times = p.add_mutually_exclusive_group()
+    times.add_argument("--at", help="when: 18:30, 'in 2h', '2026-11-29 09:00' (default: now)")
+    times.add_argument("--every", help="repeat it: 'day 19:00', 'weekday 9:00, 18:00', 'mon, thu 10:00', '2h' (instead of --at)")
+    p.add_argument("--past", help="give it your past jobs, as of when it starts: '24h', '7d' or 'all'")
     p.add_argument("--wait", action="store_true", help="follow it here until it ends")
     p.set_defaults(func=cmd_job)
     p = sub.add_parser("jobs", help="your Claude Code jobs on the laptops online (show ID, cancel ID)")

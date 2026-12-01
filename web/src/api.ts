@@ -121,6 +121,10 @@ export interface Job {
   title?: string;
   prompts?: number;
   last_prompt?: string;
+  /** "every day 19:00"; "" or absent: it runs once. */
+  repeat?: string;
+  /** It's given the jobs that ended in the last so many hours. */
+  past_hours?: number;
 }
 
 export interface JobLaptop {
