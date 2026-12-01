@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { LiveState } from "./api";
+import { ErrorToast } from "./errors";
 import { HistoryView } from "./HistoryView";
 import { JobsView } from "./JobsView";
 import { useLiveState, usePresence, useRoute } from "./hooks";
@@ -58,6 +59,7 @@ export function App() {
         {tab === "memory" && <MemoryView />}
         {tab === "rooms" && <RoomsView selected={route[1] ?? null} onSelect={(id) => go(id ? `rooms/${id}` : "rooms")} />}
       </main>
+      <ErrorToast />
       {state?.live && (
         <footer className="foot muted">The on-screen panel stays hidden while this tab is in front.</footer>
       )}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, type Job, type JobLaptop } from "./api";
+import { ErrorText } from "./errors";
 import { clockTime, duration, timeAgo } from "./hooks";
 
 const ACTIVE = new Set(["queued", "running"]);
@@ -86,7 +87,7 @@ export function JobsView({ reloadKey }: { reloadKey: string }) {
             ))}
           </ul>
         )}
-        {error && <p className="error-text">{error}</p>}
+        {error && <ErrorText text={error} />}
       </section>
 
       {jobs === null && !error && <p className="muted pad">Asking your laptops…</p>}
@@ -164,7 +165,7 @@ function JobItem({ job, open, toggle, cancel }: { job: Job; open: boolean; toggl
           <pre>{job.prompt}</pre>
           {job.last_prompt && (<><h4>Latest of {job.prompts} prompts</h4><pre>{job.last_prompt}</pre></>)}
           {job.status === "running" && job.progress && (<><h4>Now</h4><p>{job.progress}</p></>)}
-          {job.error && (<><h4>Error</h4><p className="error-text">{job.error}</p></>)}
+          {job.error && (<><h4>Error</h4><ErrorText text={job.error} /></>)}
           {job.result && (<><h4>Result</h4><pre>{job.result}</pre></>)}
           {ACTIVE.has(job.status) && !isDirect(job) && (
             <div className="row">

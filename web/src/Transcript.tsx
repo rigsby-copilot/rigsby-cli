@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, describeAction, type Step } from "./api";
+import { CopyButton } from "./errors";
 import { clockTime, duration } from "./hooks";
 
 const SOURCE_LABEL: Record<string, string> = {
@@ -75,6 +76,7 @@ export function Transcript(p: Props) {
             {p.finishedAt ? ` · took ${duration(p.startedAt, p.finishedAt)}` : ""}
           </div>
           <div className={`bubble status-${p.status}`}>{p.summary || STATUS_LABEL[p.status] || p.status}</div>
+          {(p.status === "failed" || p.status === "step_limit_reached") && p.summary && <CopyButton text={p.summary} />}
         </div>
       )}
     </div>
@@ -114,7 +116,7 @@ function StepRow({ step, shot }: { step: Step; shot: string | null }) {
           )}
           {r?.message && (
             <p>
-              <b>Result:</b> {r.message}
+              <b>Result:</b> {r.message} {state === "failed" && <CopyButton text={r.message} />}
             </p>
           )}
           {step.foreground_package && <p className="muted">App: {step.foreground_package}</p>}

@@ -460,7 +460,7 @@ class Listener(Prompting):
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             error = str(e)[:300]
-            self.overlay.show("Rigsby hit an error", error, tone="error",
+            self.overlay.show("Rigsby hit an error", error, tone="error", copy=f"{type(e).__name__}: {e}",
                               buttons=[Button("Dismiss", self.overlay.hide)], hide_after=15)
         finally:
             self.busy = False

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { api, type RunDetail, type RunSummary } from "./api";
+import { ErrorText } from "./errors";
 import { timeAgo } from "./hooks";
 import { STATUS_LABEL, Transcript } from "./Transcript";
 
@@ -37,7 +38,7 @@ export function HistoryView({ selected, onSelect, refreshKey }: {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        {error && <p className="error-text">{error}</p>}
+        {error && <ErrorText text={error} />}
         {runs === null && !error && <p className="muted pad">Loading…</p>}
         {runs?.length === 0 && <p className="muted pad">No runs yet.</p>}
         <ul>
@@ -69,7 +70,7 @@ function RunDetailView({ id, refreshKey }: { id: string; refreshKey: string }) {
     setError(null);
     api.run(id).then(setRun, (e: Error) => setError(e.message));
   }, [id, refreshKey]);
-  if (error) return <p className="error-text">{error}</p>;
+  if (error) return <ErrorText text={error} />;
   if (!run || run.id !== id) return <p className="muted pad">Loading…</p>;
   return (
     <div className="card">
